@@ -107,6 +107,14 @@ Flags:
    --power-consumption-mode=low-latency > performace-profile.yaml
    ```
 
+## Reserved CPU allocation across NUMA nodes
+
+When the reserved CPUs are split across the NUMA nodes and hyperthreading is enabled, they are allocated as whole physical cores handed out round-robin across the NUMA nodes that have CPUs. This keeps the hyperthread siblings of a core together and does not require every NUMA node to hold the same number of reserved CPUs, so the per-node counts may differ by a core when the request does not divide evenly. NUMA nodes without CPUs (memory-only nodes) are skipped.
+
+When the reserved CPUs are split across the NUMA nodes and hyperthreading is disabled, they are distributed as evenly as possible: each NUMA node with CPUs gets `--reserved-cpu-count` divided by the number of such nodes, and the first few nodes each take one extra CPU to cover the remainder. If a NUMA node has too few CPUs to hold its share, the deficit is reassigned to nodes that still have spare capacity so the full count is honored.
+
+Because whole cores are reserved, `--reserved-cpu-count` must be a multiple of the number of logical processors per core when hyperthreading is enabled (for example, a multiple of two on a typical 2-way SMT system); otherwise the tool exits with an error. Likewise, if the NUMA layout cannot supply `--reserved-cpu-count` CPUs in total, the tool exits with an error rather than reserving fewer CPUs than requested.
+
 ## Discovery mode
 
 To learn about the key details of the cluster you want to create a profile for, you may use the `discovery` (aka `info`) mode:
