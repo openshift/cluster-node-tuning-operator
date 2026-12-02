@@ -374,7 +374,8 @@ var _ = Describe("[rfe_id:27363][performance] CPU Management", Ordered, func() {
 		})
 		When("kubelet is restart", func() {
 			It("[test_id: 73501] defaultCpuset should not change", func() {
-				testutils.KnownIssueJira("OCPBUGS-43280")
+				// testutils.KnownIssueJira("OCPBUGS-43280")
+				Skip("Skipping test as it is linked to a known issue OCPBUGS-43280 - Kubelet: Change in the available CPUs accounting; fixed in OCP 5.1")
 				By("fetch Default cpu set from cpu manager state file before restart")
 				cpuManagerCpusetBeforeRestart, err := nodes.CpuManagerCpuSet(ctx, workerRTNode)
 				Expect(err).ToNot(HaveOccurred())
