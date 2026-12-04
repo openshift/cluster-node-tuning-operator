@@ -11,7 +11,12 @@ func TestKnownIssueJiraShouldSkip(t *testing.T) {
 	}{
 		{name: "new issue", status: "New", want: true},
 		{name: "assigned issue", status: "Assigned", want: true},
+		{name: "in progress issue", status: "In Progress", want: true},
+		{name: "on qa issue", status: "ON_QA", want: true},
+		{name: "reopened with stale won't do resolution", status: "Reopened", resolution: "Won't Do", want: true},
 		{name: "verified issue", status: "Verified", want: false},
+		{name: "verified with stale won't do resolution", status: "Verified", resolution: "Won't Do", want: false},
+		{name: "done with stale won't do resolution", status: "Done", resolution: "Won't Do", want: false},
 		{name: "closed done issue", status: "Closed", resolution: "Done-Errata", want: false},
 		{name: "closed done work", status: "Closed", resolution: "Done", want: false},
 		{name: "closed won't fix issue", status: "Closed", resolution: "Won't Fix", want: true},
@@ -26,6 +31,7 @@ func TestKnownIssueJiraShouldSkip(t *testing.T) {
 		{name: "closed obsolete issue", status: "Closed", resolution: "Obsolete", want: false},
 		{name: "closed test pending issue", status: "Closed", resolution: "Test Pending", want: false},
 		{name: "unknown status", status: "", want: false},
+		{name: "unknown status with won't do resolution", status: "", resolution: "Won't Do", want: false},
 	}
 
 	for _, tt := range tests {

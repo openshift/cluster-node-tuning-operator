@@ -86,10 +86,16 @@ func knownIssueResolutionIsNotFixed(resolution string) bool {
 }
 
 func knownIssueJiraShouldSkip(status, resolution string) bool {
-	if knownIssueResolutionIsNotFixed(resolution) {
+	if status == "" {
+		return false
+	}
+	if !knownIssueIsFixedByStatus(status) {
 		return true
 	}
-	return status != "" && !knownIssueIsFixedByStatus(status)
+	if strings.EqualFold(status, "closed") {
+		return knownIssueResolutionIsNotFixed(resolution)
+	}
+	return false
 }
 
 // Check status of an issue in Jira and skip the test when the issue
