@@ -29,6 +29,26 @@ func mergeMaps(src map[string]string, dst map[string]string) {
 	}
 }
 
+// normalizeMachineConfigSpec returns a copy of spec with RawExtension.Config bytes
+// JSON-normalized (keys sorted alphabetically).
+func normalizeMachineConfigSpec(spec mcov1.MachineConfigSpec) mcov1.MachineConfigSpec {
+	if len(spec.Config.Raw) == 0 {
+		return spec
+	}
+	var obj interface{}
+	if err := json.Unmarshal(spec.Config.Raw, &obj); err != nil {
+		// Not a valid JSON.  Leave as is, comparison will still work for identical bytes.
+		return spec
+	}
+	normalized, err := json.Marshal(obj)
+	if err != nil {
+		return spec
+	}
+	copy := spec.DeepCopy()
+	copy.Config.Raw = normalized
+	return *copy
+}
+
 // TODO: we should merge all create, get and delete methods
 
 func GetMachineConfig(ctx context.Context, cli client.Client, name string) (*mcov1.MachineConfig, error) {
@@ -59,7 +79,7 @@ func GetMutatedMachineConfig(ctx context.Context, cli client.Client, mc *mcov1.M
 	mutated.Spec = mc.Spec
 
 	// we do not need to update if it no change between mutated and existing object
-	if reflect.DeepEqual(existing.Spec, mutated.Spec) &&
+	if reflect.DeepEqual(normalizeMachineConfigSpec(existing.Spec), normalizeMachineConfigSpec(mutated.Spec)) &&
 		apiequality.Semantic.DeepEqual(existing.Labels, mutated.Labels) &&
 		apiequality.Semantic.DeepEqual(existing.Annotations, mutated.Annotations) {
 		return nil, nil
@@ -200,14 +220,18 @@ func GetTuned(ctx context.Context, cli client.Client, name string, namespace str
 	return tuned, nil
 }
 
-func GetMutatedTuned(ctx context.Context, cli client.Client, tuned *tunedv1.Tuned) (*tunedv1.Tuned, error) {
+// GetMutatedTuned() returns the mutated Tuned object 'tuned.Name' in 'tuned.Namespace'
+// namespace even if it is the same as the existing object.  The indication of whether
+// an update is necessary is passed in the second return value.  Error (if any) is
+// returned as the last value.
+func GetMutatedTuned(ctx context.Context, cli client.Client, tuned *tunedv1.Tuned) (*tunedv1.Tuned, bool, error) {
 	existing, err := GetTuned(ctx, cli, tuned.Name, tuned.Namespace)
 	if errors.IsNotFound(err) {
-		return tuned, nil
+		return tuned, true, nil
 	}
 
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	mutated := existing.DeepCopy()
@@ -219,10 +243,10 @@ func GetMutatedTuned(ctx context.Context, cli client.Client, tuned *tunedv1.Tune
 	if apiequality.Semantic.DeepEqual(existing.Spec, mutated.Spec) &&
 		apiequality.Semantic.DeepEqual(existing.Labels, mutated.Labels) &&
 		apiequality.Semantic.DeepEqual(existing.Annotations, mutated.Annotations) {
-		return nil, nil
+		return mutated, false, nil
 	}
 
-	return mutated, nil
+	return mutated, true, nil
 }
 
 func CreateOrUpdateTuned(ctx context.Context, cli client.Client, tuned *tunedv1.Tuned, profileName string) error {
