@@ -825,7 +825,7 @@ var _ = Describe("[rfe_id:27363][performance] CPU Management", Ordered, func() {
 				By("Getting the CPU scheduling flags")
 				// After the testpod is started get the schedstat and check for cpus
 				// not participating in scheduling domains.
-				checkSchedulingDomains(targetNode, podCpus, func(cpuIDs cpuset.CPUSet) error {
+				checkSchedulingDomains(targetNode, func(cpuIDs cpuset.CPUSet) error {
 					if !podCpus.IsSubsetOf(cpuIDs) {
 						return fmt.Errorf("pod CPUs NOT entirely part of cpus with load balance disabled: %v vs %v", podCpus, cpuIDs)
 					}
@@ -1415,20 +1415,30 @@ func getPodCpus(testpod *corev1.Pod) (string, error) {
 	return cpus, err
 }
 
-// checkSchedulingDomains Check cpus are part of any scheduling domain
-func checkSchedulingDomains(workerRTNode *corev1.Node, podCpus cpuset.CPUSet, testFunc func(cpuset.CPUSet) error, timeout, polling time.Duration, errMsg string) {
+// checkSchedulingDomains polls until testFunc succeeds against set of cpus
+// that currently have load balancing disabled
+func checkSchedulingDomains(workerRTNode *corev1.Node, testFunc func(cpuset.CPUSet) error, timeout, polling time.Duration, errMsg string) {
 	Eventually(func() error {
-		cpusNotInSchedulingDomains, err := getCPUswithLoadBalanceDisabled(context.TODO(), workerRTNode)
-		Expect(err).ToNot(HaveOccurred())
-		testlog.Infof("cpus with load balancing disabled are: %v", cpusNotInSchedulingDomains)
-		Expect(err).ToNot(HaveOccurred(), "unable to fetch cpus with load balancing disabled from /proc/schedstat")
-		cpuIDList, err := schedstat.MakeCPUIDListFromCPUList(cpusNotInSchedulingDomains)
+		disabled, err := disabledCPUSet(context.Background(), workerRTNode)
 		if err != nil {
 			return err
 		}
-		cpuIDs := cpuset.New(cpuIDList...)
-		return testFunc(cpuIDs)
+		testlog.Infof("cpus with load balancing disabled are: %s", disabled.String())
+		return testFunc(disabled)
 	}).WithTimeout(timeout).WithPolling(polling).ShouldNot(HaveOccurred(), errMsg)
+}
+
+// disabledCPUSet returns the CPUS that are absent from every scheduling domain
+func disabledCPUSet(ctx context.Context, node *corev1.Node) (cpuset.CPUSet, error) {
+	names, err := getCPUswithLoadBalanceDisabled(ctx, node)
+	if err != nil {
+		return cpuset.CPUSet{}, fmt.Errorf("Unable to fetch CPUs with load balancing disabled: %w", err)
+	}
+	ids, err := schedstat.MakeCPUIDListFromCPUList(names)
+	if err != nil {
+		return cpuset.CPUSet{}, err
+	}
+	return cpuset.New(ids...), nil
 }
 
 // busyCpuImageEnv return busycpus image used for crio quota annotations test
