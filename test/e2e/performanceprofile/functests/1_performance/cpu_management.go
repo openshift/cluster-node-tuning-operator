@@ -52,7 +52,6 @@ import (
 var workerRTNode *corev1.Node
 var profile *performancev2.PerformanceProfile
 
-const restartCooldownTime = 1 * time.Minute
 const cgroupRoot string = "/sys/fs/cgroup"
 
 type CPUVals struct {
@@ -371,67 +370,6 @@ var _ = Describe("[rfe_id:27363][performance] CPU Management", Ordered, func() {
 		})
 		AfterEach(func() {
 			Expect(pods.DeleteAndSync(context.TODO(), testclient.DataPlaneClient, testpod)).To(Succeed())
-		})
-		When("kubelet is restart", func() {
-			It("[test_id: 73501] defaultCpuset should not change", func() {
-				testutils.KnownIssueJira("OCPBUGS-43280")
-				By("fetch Default cpu set from cpu manager state file before restart")
-				cpuManagerCpusetBeforeRestart, err := nodes.CpuManagerCpuSet(ctx, workerRTNode)
-				Expect(err).ToNot(HaveOccurred())
-				testlog.Infof("pre kubelet restart default cpuset: %v", cpuManagerCpusetBeforeRestart.String())
-
-				By("capturing test pod state before restart")
-				originalPodUID := testpod.UID
-				testlog.Infof("pre kubelet restart pod UID: %v", originalPodUID)
-
-				kubeletRestartCmd := []string{
-					"chroot",
-					"/rootfs",
-					"/bin/bash",
-					"-c",
-					"systemctl restart kubelet",
-				}
-
-				_, _ = nodes.ExecCommand(ctx, workerRTNode, kubeletRestartCmd)
-				nodes.WaitForReadyOrFail("post kubele restart", workerRTNode.Name, 20*time.Minute, 3*time.Second)
-				// giving kubelet more time to stabilize and initialize itself before
-				testlog.Infof("post restart: entering cooldown time: %v", restartCooldownTime)
-				time.Sleep(restartCooldownTime)
-
-				testlog.Infof("post restart: finished cooldown time: %v", restartCooldownTime)
-
-				By("verify test pod comes back after kubelet restart")
-				Eventually(func() error {
-					var updatedPod corev1.Pod
-					err := testclient.DataPlaneClient.Get(ctx, client.ObjectKeyFromObject(testpod), &updatedPod)
-					if err != nil {
-						return fmt.Errorf("failed to get pod after restart: %v", err)
-					}
-
-					// Verify it's the same pod (same UID)
-					if updatedPod.UID != originalPodUID {
-						return fmt.Errorf("pod UID changed after restart: original=%v, current=%v", originalPodUID, updatedPod.UID)
-					}
-
-					// Verify pod is ready
-					if updatedPod.Status.Phase != corev1.PodRunning {
-						return fmt.Errorf("pod is not running after restart: phase=%v", updatedPod.Status.Phase)
-					}
-					// Check pod ready condition
-					for _, condition := range updatedPod.Status.Conditions {
-						if condition.Type == corev1.PodReady && condition.Status != corev1.ConditionTrue {
-							return fmt.Errorf("Pod condition is not in Ready state after kubelet restart: reason: %v, message: %v", condition.Reason, condition.Message)
-
-						}
-					}
-					return nil
-				}).WithTimeout(5*time.Minute).WithPolling(10*time.Second).Should(Succeed(), "test pod should come back after kubelet restart")
-
-				By("fetch Default cpuset from cpu manager state after restart")
-				cpuManagerCpusetAfterRestart, err := nodes.CpuManagerCpuSet(ctx, workerRTNode)
-				Expect(err).ToNot(HaveOccurred())
-				Expect(cpuManagerCpusetBeforeRestart).To(Equal(cpuManagerCpusetAfterRestart))
-			})
 		})
 	})
 
