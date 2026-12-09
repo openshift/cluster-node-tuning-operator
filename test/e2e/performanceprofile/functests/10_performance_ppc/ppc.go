@@ -1,18 +1,25 @@
 package __performance_ppc
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/onsi/gomega/gexec"
 	performancev2 "github.com/openshift/cluster-node-tuning-operator/pkg/apis/performanceprofile/v2"
 	"github.com/openshift/cluster-node-tuning-operator/pkg/performanceprofile/profilecreator"
+	ppchypershift "github.com/openshift/cluster-node-tuning-operator/pkg/performanceprofile/profilecreator/cmd/hypershift"
 	testutils "github.com/openshift/cluster-node-tuning-operator/test/e2e/performanceprofile/functests/utils"
+	"github.com/openshift/cluster-node-tuning-operator/test/e2e/performanceprofile/functests/utils/client"
+	"github.com/openshift/cluster-node-tuning-operator/test/e2e/performanceprofile/functests/utils/hypershift"
 	"github.com/openshift/cluster-node-tuning-operator/test/e2e/performanceprofile/functests/utils/label"
+	"github.com/openshift/cluster-node-tuning-operator/test/e2e/performanceprofile/functests/utils/nodepools"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/cpuset"
 	"sigs.k8s.io/yaml"
 )
@@ -63,7 +70,6 @@ func PPCTestCreateUtil() *PPCTestIntegration {
 
 var _ = Describe("[rfe_id: 38968] PerformanceProfile setup helper and platform awareness", Label(string(label.PerformanceProfileCreator)), func() {
 	mustgatherDir := testutils.MustGatherDir
-	mcpName := testutils.RoleWorker
 	ntoImage := testutils.NTOImage
 	Context("PPC Sanity Tests", Label(string(label.Tier0)), func() {
 		ppcIntgTest := PPCTestCreateUtil()
@@ -74,12 +80,12 @@ var _ = Describe("[rfe_id: 38968] PerformanceProfile setup helper and platform a
 			"-v",
 		}
 		It("[test_id:40940] Performance Profile regression tests", func() {
-			pp := &performancev2.PerformanceProfile{}
+			poolArg, _ := ppcPoolArgAndName()
 			var reservedCpuCount = 2
 			cmdArgs := []string{
 				fmt.Sprintf("%s:%s:z", mustgatherDir, mustgatherDir),
 				ntoImage,
-				fmt.Sprintf("--mcp-name=%s", mcpName),
+				poolArg,
 				fmt.Sprintf("--reserved-cpu-count=%d", reservedCpuCount),
 				"--rt-kernel=true",
 				"--power-consumption-mode=low-latency",
@@ -93,8 +99,7 @@ var _ = Describe("[rfe_id: 38968] PerformanceProfile setup helper and platform a
 			output := session.Wait(20).Out.Contents()
 			Expect(session).Should(gexec.Exit(0))
 
-			err = yaml.Unmarshal(output, pp)
-			Expect(err).ToNot(HaveOccurred(), "Unable to unmarshal the ppc output")
+			pp := performanceProfileFromPPCOutput(output)
 			reservedCpus, err := cpuset.Parse(string(*pp.Spec.CPU.Reserved))
 			Expect(err).ToNot(HaveOccurred(), "Unable to parse cpus")
 			totalReservedCpus := reservedCpus.Size()
@@ -105,10 +110,11 @@ var _ = Describe("[rfe_id: 38968] PerformanceProfile setup helper and platform a
 		})
 
 		It("[test_id:41405] Verify PPC script fails when the splitting of reserved cpus and single numa-node policy is specified", func() {
+			poolArg, _ := ppcPoolArgAndName()
 			cmdArgs := []string{
 				fmt.Sprintf("%s:%s:z", mustgatherDir, mustgatherDir),
 				ntoImage,
-				fmt.Sprintf("--mcp-name=%s", mcpName),
+				poolArg,
 				"--reserved-cpu-count=2",
 				"--rt-kernel=true",
 				"--power-consumption-mode=low-latency",
@@ -128,10 +134,14 @@ var _ = Describe("[rfe_id: 38968] PerformanceProfile setup helper and platform a
 		})
 
 		It("[test_id:41419] Verify PPC script fails when reserved cpu count is 2 and requires to split across numa nodes", func() {
+			poolArg, poolName := ppcPoolArgAndName()
+			if !poolSupportsOddReservedCPUAllocation(mustgatherDir, poolName) {
+				Skip("the selected pool must have SMT enabled and multiple NUMA nodes for this allocation to fail")
+			}
 			cmdArgs := []string{
 				fmt.Sprintf("%s:%s:z", mustgatherDir, mustgatherDir),
 				ntoImage,
-				fmt.Sprintf("--mcp-name=%s", mcpName),
+				poolArg,
 				"--reserved-cpu-count=2",
 				"--rt-kernel=true",
 				"--power-consumption-mode=low-latency",
@@ -150,10 +160,11 @@ var _ = Describe("[rfe_id: 38968] PerformanceProfile setup helper and platform a
 		})
 
 		It("[test_id:41420] Verify PPC script fails when reserved cpu count is more than available cpus", func() {
+			poolArg, poolName := ppcPoolArgAndName()
 			cmdArgs := []string{
 				fmt.Sprintf("%s:%s:z", mustgatherDir, mustgatherDir),
 				ntoImage,
-				fmt.Sprintf("--mcp-name=%s", mcpName),
+				poolArg,
 				"--reserved-cpu-count=1000",
 				"--rt-kernel=true",
 				"--power-consumption-mode=low-latency",
@@ -169,16 +180,16 @@ var _ = Describe("[rfe_id: 38968] PerformanceProfile setup helper and platform a
 			Expect(session).Should(gexec.Exit(1))
 
 			errString := fmt.Sprintf("please specify the reserved CPU count in the range [1,%d]",
-				maxReservedCPUCountFromMustGather(mustgatherDir, mcpName))
+				maxReservedCPUCountFromMustGather(mustgatherDir, poolName))
 			Expect(string(output)).To(ContainSubstring(errString), "expected error:\n%q\ngot:\n%s", errString, output)
 		})
 
 		It("[test_id: 54187] PPC generates profile with PerPodPowerManagement workload hint", func() {
-			pp := &performancev2.PerformanceProfile{}
+			poolArg, _ := ppcPoolArgAndName()
 			cmdArgs := []string{
 				fmt.Sprintf("%s:%s:z", mustgatherDir, mustgatherDir),
 				ntoImage,
-				fmt.Sprintf("--mcp-name=%s", mcpName),
+				poolArg,
 				"--reserved-cpu-count=4",
 				"--rt-kernel=true",
 				"--per-pod-power-management",
@@ -193,17 +204,17 @@ var _ = Describe("[rfe_id: 38968] PerformanceProfile setup helper and platform a
 			output := session.Wait(20).Out.Contents()
 			Expect(session).Should(gexec.Exit(0))
 
-			err = yaml.Unmarshal(output, pp)
-			Expect(err).ToNot(HaveOccurred(), "Unable to unmarshal the ppc output")
+			pp := performanceProfileFromPPCOutput(output)
 			Expect(*pp.Spec.WorkloadHints.PerPodPowerManagement).To(BeTrue())
 			Expect(*pp.Spec.WorkloadHints.HighPowerConsumption).To(BeFalse())
 		})
 
 		It("[test_id: 54188] PPC Fails when per-pod-powermanagement is used with ultra-low-latency", func() {
+			poolArg, _ := ppcPoolArgAndName()
 			cmdArgs := []string{
 				fmt.Sprintf("%s:%s:z", mustgatherDir, mustgatherDir),
 				ntoImage,
-				fmt.Sprintf("--mcp-name=%s", mcpName),
+				poolArg,
 				"--reserved-cpu-count=4",
 				"--rt-kernel=true",
 				"--per-pod-power-management",
@@ -224,25 +235,84 @@ var _ = Describe("[rfe_id: 38968] PerformanceProfile setup helper and platform a
 	})
 })
 
-// maxReservedCPUCountFromMustGather returns TotalThreads-1 from one node in mcpName
+// ppcPoolArgAndName returns the pool-selection flag and name for this platform.
+func ppcPoolArgAndName() (string, string) {
+	if !hypershift.IsHypershiftCluster() {
+		return fmt.Sprintf("--mcp-name=%s", testutils.RoleWorker), testutils.RoleWorker
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	np, err := nodepools.GetNodePool(ctx, client.ControlPlaneClient)
+	Expect(err).ToNot(HaveOccurred(), "failed to find the NodePool for the hosted cluster")
+	return fmt.Sprintf("--node-pool-name=%s", np.Name), np.Name
+}
+
+// performanceProfileFromPPCOutput extracts the profile directly on OpenShift and
+// from the tuning ConfigMap generated for HyperShift.
+func performanceProfileFromPPCOutput(output []byte) *performancev2.PerformanceProfile {
+	if hypershift.IsHypershiftCluster() {
+		configMap := &corev1.ConfigMap{}
+		err := yaml.Unmarshal(output, configMap)
+		Expect(err).ToNot(HaveOccurred(), "Unable to unmarshal the ppc ConfigMap output")
+		tuning, ok := configMap.Data[ppchypershift.ConfigMapTuningKey]
+		Expect(ok).To(BeTrue(), "PPC ConfigMap output is missing the %q data entry", ppchypershift.ConfigMapTuningKey)
+		output = []byte(tuning)
+	}
+
+	profile := &performancev2.PerformanceProfile{}
+	err := yaml.Unmarshal(output, profile)
+	Expect(err).ToNot(HaveOccurred(), "Unable to unmarshal the ppc profile output")
+	return profile
+}
+
+// maxReservedCPUCountFromMustGather returns TotalThreads-1 from one node in poolName
 // (the upper bound in PPC's "reserved CPU count in the range [1,%d]" error).
-func maxReservedCPUCountFromMustGather(mustGatherDir, mcpName string) int {
+func maxReservedCPUCountFromMustGather(mustGatherDir, poolName string) int {
 	GinkgoHelper()
-	dir, err := filepath.Abs(mustGatherDir)
-	Expect(err).ToNot(HaveOccurred())
-	nodes, err := profilecreator.GetNodeList(dir)
-	Expect(err).ToNot(HaveOccurred())
-	mcps, err := profilecreator.GetMCPList(dir)
-	Expect(err).ToNot(HaveOccurred())
-	mcp, err := profilecreator.GetMCP(dir, mcpName)
-	Expect(err).ToNot(HaveOccurred())
-	poolNodes, err := profilecreator.GetNodesForPool(mcp, mcps, nodes)
-	Expect(err).ToNot(HaveOccurred())
-	Expect(poolNodes).ToNot(BeEmpty())
+	dir, poolNodes := nodesForPoolFromMustGather(mustGatherDir, poolName)
 	h, err := profilecreator.NewGHWHandler(dir, poolNodes[0])
 	Expect(err).ToNot(HaveOccurred())
 	DeferCleanup(h.Cleanup)
 	cpu, err := h.CPU()
 	Expect(err).ToNot(HaveOccurred())
 	return int(cpu.TotalThreads) - 1
+}
+
+func poolSupportsOddReservedCPUAllocation(mustGatherDir, poolName string) bool {
+	GinkgoHelper()
+	dir, poolNodes := nodesForPoolFromMustGather(mustGatherDir, poolName)
+	h, err := profilecreator.NewGHWHandler(dir, poolNodes[0])
+	Expect(err).ToNot(HaveOccurred())
+	DeferCleanup(h.Cleanup)
+	topology, err := h.SortedTopology()
+	Expect(err).ToNot(HaveOccurred())
+	htEnabled, err := h.IsHyperthreadingEnabled()
+	Expect(err).ToNot(HaveOccurred())
+	return htEnabled && len(topology.Nodes) > 1
+}
+
+func nodesForPoolFromMustGather(mustGatherDir, poolName string) (string, []*corev1.Node) {
+	GinkgoHelper()
+	dir, err := filepath.Abs(mustGatherDir)
+	Expect(err).ToNot(HaveOccurred())
+	nodes, err := profilecreator.GetNodeList(dir)
+	Expect(err).ToNot(HaveOccurred())
+	var poolNodes []*corev1.Node
+	if hypershift.IsHypershiftCluster() {
+		for _, node := range nodes {
+			if node.Labels[ppchypershift.NodePoolLabel] == poolName {
+				poolNodes = append(poolNodes, node)
+			}
+		}
+	} else {
+		mcps, err := profilecreator.GetMCPList(dir)
+		Expect(err).ToNot(HaveOccurred())
+		mcp, err := profilecreator.GetMCP(dir, poolName)
+		Expect(err).ToNot(HaveOccurred())
+		poolNodes, err = profilecreator.GetNodesForPool(mcp, mcps, nodes)
+		Expect(err).ToNot(HaveOccurred())
+	}
+	Expect(poolNodes).ToNot(BeEmpty())
+	return dir, poolNodes
 }
