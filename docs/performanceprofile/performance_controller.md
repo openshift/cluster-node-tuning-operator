@@ -108,18 +108,20 @@ To run the latency test inside the container:
 docker run --rm -v /kubeconfig:/kubeconfig \
 -e KUBECONFIG=/kubeconfig \
 -e LATENCY_TEST_RUNTIME=60 \
+-e LATENCY_TEST_CPUS=4 \
 -e MAXIMUM_LATENCY=700 \
  quay.io/openshift-kni/cnf-tests /usr/bin/run-tests.sh
 ```
 
 You can run the container with different ENV variables, but the bare minimum is to pass
-`KUBECONFIG` mount and ENV variable, to give to the test access to the cluster.
+the `KUBECONFIG` mount and ENV variable, to give the test access to the cluster, and
+`LATENCY_TEST_CPUS`.
 
 - `LATENCY_TEST_DELAY` indicates an (optional) delay in seconds to be used between the container is created and the tests actually start. Default is zero (start immediately).
 - `LATENCY_TEST_RUNTIME` the amount of time in seconds that the latency test should run.
 - `LATENCY_TEST_TIMEOUT_BUFFER` overhead seconds (not per-tool runtime) for in-pod CPU setup/init and for the pod to reach Succeeded after the tool finishes.
 - `LATENCY_TEST_IMAGE` the image that used under the latency test.
-- `LATENCY_TEST_CPUS` the amount of CPUs the pod which run the latency test should request
+- `LATENCY_TEST_CPUS` (required) the amount of CPUs the pod which run the latency test should request. This variable must be set as an even positive integer to avoid noisy-neighbour situation.
 - `OSLAT_MAXIMUM_LATENCY` the expected maximum latency for all buckets in us in the oslat test.
 - `CYCLICTEST_MAXIMUM_LATENCY` the expected maximum latency for the cyclictest test.
 - `HWLATDETECT_MAXIMUM_LATENCY` the expected maximum latency for the hwlatdetect test.
