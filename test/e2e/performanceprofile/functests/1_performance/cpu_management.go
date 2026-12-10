@@ -62,6 +62,10 @@ const cpuManagerReconcileTimeout = 5 * time.Minute
 // cpuManagerReconcilePoll is the interval for those reconcile checks
 const cpuManagerReconcilePoll = 5 * time.Second
 
+// cpuManagerCommandGracePeriod lets the final node command finish after the
+// reconcile polling window expires.
+const cpuManagerCommandGracePeriod = time.Minute
+
 // guaranteedMemoryRequest keeps the pod in Guaranteed QoS class.
 // The per-container tests do not measure memory
 const guaranteedMemoryRequest = "100Mi"
@@ -744,10 +748,10 @@ var _ = Describe("[rfe_id:27363][performance] CPU Management", Ordered, func() {
 	})
 	Context("Per-Container CRI-O annotations", Label(string(label.Tier0)), func() {
 		var (
-			workerRTNode     *corev1.Node
-			profile          *performancev2.PerformanceProfile
-			runtimeClass     string
-			cpusPerContainer string
+			workerRTNode        *corev1.Node
+			perContainerProfile *performancev2.PerformanceProfile
+			runtimeClass        string
+			cpusPerContainer    string
 		)
 		BeforeAll(func() {
 			workerRTNodes, err := nodes.GetByLabels(testutils.NodeSelectorLabels)
@@ -757,13 +761,13 @@ var _ = Describe("[rfe_id:27363][performance] CPU Management", Ordered, func() {
 			Expect(workerRTNodes).ToNot(BeEmpty(), "no worker RT nodes found")
 			workerRTNode = &workerRTNodes[0]
 
-			profile, err = profiles.GetByNodeLabels(testutils.NodeSelectorLabels)
+			perContainerProfile, err = profiles.GetByNodeLabels(testutils.NodeSelectorLabels)
 			Expect(err).ToNot(HaveOccurred(), "unable to fetch the latest performance profile: %v", err)
-			if profile.Spec.CPU.BalanceIsolated != nil && !*profile.Spec.CPU.BalanceIsolated {
+			if perContainerProfile.Spec.CPU.BalanceIsolated != nil && !*perContainerProfile.Spec.CPU.BalanceIsolated {
 				Skip("Per-container load-balancing tests require BalanceIsolated=true; statically isolated CPUs do not rejoin scheduling domains after pod deletion")
 			}
-			isolated, err := cpuset.Parse(string(*profile.Spec.CPU.Isolated))
-			Expect(err).ToNot(HaveOccurred(), "failed to parse isolated CPUs %q", *profile.Spec.CPU.Isolated)
+			isolated, err := cpuset.Parse(string(*perContainerProfile.Spec.CPU.Isolated))
+			Expect(err).ToNot(HaveOccurred(), "failed to parse isolated CPUs %q", *perContainerProfile.Spec.CPU.Isolated)
 
 			online, err := nodes.GetOnlineCPUsSet(context.Background(), workerRTNode)
 			Expect(err).ToNot(HaveOccurred(), "failed to fetch online CPUs on node %s: %v", workerRTNode.Name, err)
@@ -780,13 +784,13 @@ var _ = Describe("[rfe_id:27363][performance] CPU Management", Ordered, func() {
 			// runs the high-performance hooks. Both containers must fit.
 			perContainer := containerSMT
 			testlog.Infof("per-container annotation setup: node=%s isolated=%s size=%d smt=%d perContainer=%d globalIRQDisable=%t",
-				workerRTNode.Name, isolated.String(), isolated.Size(), containerSMT, perContainer, tuned.IsIRQBalancingGloballyDisabled(profile))
+				workerRTNode.Name, isolated.String(), isolated.Size(), containerSMT, perContainer, tuned.IsIRQBalancingGloballyDisabled(perContainerProfile))
 
-			if isolated.Size() <= perContainer*2 {
+			if isolated.Size() < perContainer*2 {
 				testlog.Infof("skipping per-container annotation tests: isolated CPUs %d, need %d", isolated.Size(), perContainer*2)
 				Skip(fmt.Sprintf("Insufficient isolated CPUs (%d) for two %d-CPU containers", isolated.Size(), perContainer))
 			}
-			runtimeClass = components.GetComponentName(profile.Name, components.ComponentNamePrefix)
+			runtimeClass = components.GetComponentName(perContainerProfile.Name, components.ComponentNamePrefix)
 			cpusPerContainer = fmt.Sprintf("%d", perContainer)
 			testlog.Infof("using runtime class %s and per-container CPU request %s", runtimeClass, cpusPerContainer)
 		})
@@ -803,7 +807,7 @@ var _ = Describe("[rfe_id:27363][performance] CPU Management", Ordered, func() {
 		})
 
 		It("disables IRQ load balancing for targeted container only [apigroup:performance.openshift.io]", func(ctx context.Context) {
-			if tuned.IsIRQBalancingGloballyDisabled(profile) {
+			if tuned.IsIRQBalancingGloballyDisabled(perContainerProfile) {
 				testlog.Infof("skipping IRQ per-container test on %s: GloballyDisableIrqLoadBalancing is set", workerRTNode.Name)
 				Skip("per-container IRQ load balancing cannot be observed when GloballyDisableIrqLoadBalancing removes every isolated CPU from default_smp_affinity")
 			}
@@ -855,7 +859,7 @@ var _ = Describe("[rfe_id:27363][performance] CPU Management", Ordered, func() {
 			)
 
 			assertLoadBalancingDisabled(ctx, workerRTNode, cpusA, cpusB)
-			if tuned.IsIRQBalancingGloballyDisabled(profile) {
+			if tuned.IsIRQBalancingGloballyDisabled(perContainerProfile) {
 				testlog.Infof("skipping IRQ affinity check on %s: GloballyDisableIrqLoadBalancing already removes isolated CPUs from default_smp_affinity", workerRTNode.Name)
 				return
 			}
@@ -1562,7 +1566,7 @@ func getPodCpus(testpod *corev1.Pod) (string, error) {
 // checkSchedulingDomains polls until testFunc succeeds against set of cpus
 // that currently have load balancing disabled
 func checkSchedulingDomains(ctx context.Context, workerRTNode *corev1.Node, testFunc func(cpuset.CPUSet) error, timeout, polling time.Duration, errMsg string) {
-	pollCtx, cancel := context.WithTimeout(ctx, timeout)
+	pollCtx, cancel := context.WithTimeout(ctx, timeout+cpuManagerCommandGracePeriod)
 	defer cancel()
 	Eventually(func() error {
 		disabled, err := disabledCPUSet(pollCtx, workerRTNode)
@@ -1762,7 +1766,7 @@ func assertLoadBalancingDisabled(ctx context.Context, node *corev1.Node, disable
 // while enabledTarget CPUs remain set.
 func assertIRQBalancingDisabled(ctx context.Context, node *corev1.Node, disabledTarget, enabledTarget cpuset.CPUSet) {
 	testlog.Infof("expect CPUs %s removed from default_smp_affinity and %s kept on node %s", disabledTarget.String(), enabledTarget.String(), node.Name)
-	pollCtx, cancel := context.WithTimeout(ctx, cpuManagerReconcileTimeout)
+	pollCtx, cancel := context.WithTimeout(ctx, cpuManagerReconcileTimeout+cpuManagerCommandGracePeriod)
 	defer cancel()
 	Eventually(func() error {
 		affinity, err := nodes.GetDefaultSmpAffinitySet(pollCtx, node)
@@ -1848,7 +1852,7 @@ func restorePerContainerNodeState(ctx context.Context, node *corev1.Node, pod *c
 	err := pods.DeleteAndSync(deleteCtx, testclient.DataPlaneClient, pod)
 	cancelDelete()
 	Expect(err).To(Succeed(), "failed to delete per-container test pod %s/%s", pod.Namespace, pod.Name)
-	pollCtx, cancelPoll := context.WithTimeout(ctx, cpuManagerReconcileTimeout)
+	pollCtx, cancelPoll := context.WithTimeout(ctx, cpuManagerReconcileTimeout+cpuManagerCommandGracePeriod)
 	defer cancelPoll()
 	Eventually(func() error {
 		return nodeStateRestored(pollCtx, node, released, cpusetsCaptured, baselineDisabled, baselineAffinity)
