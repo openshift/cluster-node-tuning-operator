@@ -45,7 +45,6 @@ const (
 	defaultTestDelay         = 0
 	defaultTestRuntime       = "300"
 	defaultMaxLatency        = -1
-	defaultTestCpus          = -1
 	defaultTestMemory        = "1Gi"
 	defaultTestTimeoutBuffer = 150
 	//dynamic memory mode values
@@ -61,7 +60,7 @@ var (
 	latencyTestRuntime       = defaultTestRuntime
 	latencyTestTimeoutBuffer = defaultTestTimeoutBuffer
 	maximumLatency           = defaultMaxLatency
-	latencyTestCpus          = defaultTestCpus
+	latencyTestCpus          int
 	latencyTestMemory        = defaultTestMemory
 )
 
@@ -85,6 +84,9 @@ var _ = Describe("[performance] Latency Test", Ordered, func() {
 		Expect(err).ToNot(HaveOccurred())
 
 		latencyTestCpus, err = getLatencyTestCpus()
+		if _, ok := os.LookupEnv("LATENCY_TEST_CPUS"); !ok || (err == nil && latencyTestCpus%2 != 0) {
+			Fail("LATENCY_TEST_CPUS must be set to an even number to avoid a noisy neighbor situation")
+		}
 		Expect(err).ToNot(HaveOccurred())
 
 		latencyTestRuntime, err = getLatencyTestRuntime()
@@ -96,10 +98,6 @@ var _ = Describe("[performance] Latency Test", Ordered, func() {
 
 		profile, err = profiles.GetByNodeLabels(testutils.NodeSelectorLabels)
 		Expect(err).ToNot(HaveOccurred())
-
-		if isOddCpuNumber(latencyTestCpus, profile) {
-			Skip("Skip the test, the requested number of CPUs should be even to avoid noisy neighbor situation")
-		}
 
 		workerRTNodes, err := nodes.GetByLabels(testutils.NodeSelectorLabels)
 		Expect(err).ToNot(HaveOccurred())
@@ -148,7 +146,7 @@ var _ = Describe("[performance] Latency Test", Ordered, func() {
 			if isolatedCpus.Size() < (minCpuAmountForOslat + 1) {
 				Skip(fmt.Sprintf("Skip the oslat test, the profile %q has less than %d isolated CPUs", profile.Name, minCpuAmountForOslat))
 			}
-			if latencyTestCpus < minCpuAmountForOslat && latencyTestCpus != defaultTestCpus {
+			if latencyTestCpus < minCpuAmountForOslat {
 				Skip(fmt.Sprintf("Skip the oslat test, LATENCY_TEST_CPUS is less than the minimum CPUs amount %d", minCpuAmountForOslat))
 			}
 		})
@@ -221,9 +219,6 @@ var _ = Describe("[performance] Latency Test", Ordered, func() {
 
 			if profile.Spec.CPU.Isolated == nil {
 				Skip(fmt.Sprintf("Skip the hwlatdetect test, the profile %q does not have isolated CPUs", profile.Name))
-			}
-			if _, ok := os.LookupEnv("LATENCY_TEST_CPUS"); !ok {
-				Fail("LATENCY_TEST_CPUS must be set for the hwlatdetect test")
 			}
 		})
 
@@ -305,17 +300,15 @@ func getLatencyTestTimeoutBuffer() (int, error) {
 }
 
 func getLatencyTestCpus() (int, error) {
-	if latencyTestCpusEnv, ok := os.LookupEnv("LATENCY_TEST_CPUS"); ok {
-		val, err := strconv.Atoi(latencyTestCpusEnv)
-		if err != nil {
-			return val, fmt.Errorf("the environment variable LATENCY_TEST_CPUS has incorrect value %q, it must be a positive integer with maximum value of %d: %w", latencyTestCpusEnv, math.MaxInt32, err)
-		}
-		if val <= 0 || val > math.MaxInt32 {
-			return val, fmt.Errorf("the environment variable LATENCY_TEST_CPUS has an invalid number %q, it must be a positive integer with maximum value of %d", latencyTestCpusEnv, math.MaxInt32)
-		}
-		return val, nil
+	latencyTestCpusEnv := os.Getenv("LATENCY_TEST_CPUS")
+	val, err := strconv.Atoi(latencyTestCpusEnv)
+	if err != nil {
+		return val, fmt.Errorf("the environment variable LATENCY_TEST_CPUS has incorrect value %q, it must be a positive integer with maximum value of %d: %w", latencyTestCpusEnv, math.MaxInt32, err)
 	}
-	return defaultTestCpus, nil
+	if val <= 0 || val > math.MaxInt32 {
+		return val, fmt.Errorf("the environment variable LATENCY_TEST_CPUS has an invalid number %q, it must be a positive integer with maximum value of %d", latencyTestCpusEnv, math.MaxInt32)
+	}
+	return val, nil
 }
 
 // getLatencyTestMemory returns the memory limit for the latency test pod based on
@@ -333,11 +326,6 @@ func getLatencyTestMemory(cpus int) (string, error) {
 			return val, fmt.Errorf("the environment variable LATENCY_TEST_MEMORY has invalid value %q, it must be greater than 0", val)
 		}
 		return val, nil
-	}
-
-	// Defensive check: fall back to default memory if the CPU count was not normalized
-	if cpus == defaultTestCpus || cpus < 1 {
-		return defaultTestMemory, nil
 	}
 
 	defaultQuantity, err := resource.ParseQuantity(defaultTestMemory)
@@ -396,15 +384,6 @@ func getLatencyTestPod(profile *performancev2.PerformanceProfile, node *corev1.N
 	testNamePrefix := fmt.Sprintf("%s-", testName)
 	runnerName := fmt.Sprintf("%srunner", testNamePrefix)
 	runnerPath := path.Join("usr", "bin", runnerName)
-
-	if latencyTestCpus == defaultTestCpus {
-		// we can not use all isolated CPUs, because if reserved and isolated include all node CPUs, and reserved CPUs
-		// do not calculated into the Allocated, at least part of time of one of isolated CPUs will be used to run
-		// other node containers
-		cpus, err := cpuset.Parse(string(*profile.Spec.CPU.Isolated))
-		Expect(err).ToNot(HaveOccurred(), "failed to parse cpus %q", string(*profile.Spec.CPU.Isolated))
-		latencyTestCpus = cpus.Size() - 1
-	}
 
 	var err error
 	latencyTestMemory, err = getLatencyTestMemory(latencyTestCpus)
@@ -568,14 +547,4 @@ func extractLatencyValues(exp string, pod *corev1.Pod) []int {
 
 func isEqual(qty *resource.Quantity, amount int) bool {
 	return qty.CmpInt64(int64(amount)) == 0
-}
-
-func isOddCpuNumber(cpusNum int, profile *performancev2.PerformanceProfile) bool {
-	if cpusNum == defaultTestCpus {
-		isolatedCpus, err := cpuset.Parse(string(*profile.Spec.CPU.Isolated))
-		Expect(err).ToNot(HaveOccurred(), "failed to parse cpus %q", string(*profile.Spec.CPU.Isolated))
-		isolatedCpusNum := isolatedCpus.Size() - 1
-		return isolatedCpusNum%2 != 0
-	}
-	return cpusNum%2 != 0
 }
