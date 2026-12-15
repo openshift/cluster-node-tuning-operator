@@ -1,0 +1,21 @@
+[Unit]
+Description=CPU affinity balancing daemon
+# The RPM unit is ordered before network.target. Override it rather than
+# adding a dependency cycle with early TuneD, which runs after network.target.
+After=system.slice machine.slice ocp-tuned-one-shot.service
+Before=kubelet.service
+StartLimitIntervalSec=10s
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/cpubalance
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=1s
+TimeoutStopSec=45s
+# Make the cpuset controller available on the top-level cgroups it manages.
+Delegate=cpuset
+
+[Install]
+WantedBy=multi-user.target

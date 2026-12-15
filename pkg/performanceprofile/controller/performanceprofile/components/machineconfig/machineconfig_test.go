@@ -632,6 +632,91 @@ var _ = Describe("Machine Config OVS-DPDK CPUs", func() {
 	})
 })
 
+var _ = Describe("Machine Config cpubalance", func() {
+	DescribeTable("selects one balancing mechanism", func(annotations map[string]string, wantCPUBalance bool) {
+		profile := testutils.NewPerformanceProfile("test")
+		profile.Annotations = annotations
+		mc, err := New(profile, nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		var result igntypes.Config
+		Expect(json.Unmarshal(mc.Spec.Config.Raw, &result)).To(Succeed())
+		files := make(map[string]igntypes.File, len(result.Storage.Files))
+		for _, file := range result.Storage.Files {
+			files[file.Path] = file
+		}
+		units := make(map[string]igntypes.Unit, len(result.Systemd.Units))
+		for _, unit := range result.Systemd.Units {
+			units[unit.Name] = unit
+		}
+
+		const configPath = "/etc/cpubalance.d/cpubalance-ocp-fully-dynamic.toml"
+		const triggerPath = "/var/lib/ovn-ic/etc/enable_dynamic_cpu_affinity"
+		Expect(files).To(HaveKey("/etc/systemd/system/ovs.slice"))
+		for _, service := range []string{"openvswitch", "ovsdb-server", "ovs-vswitchd"} {
+			Expect(files).To(HaveKey("/etc/systemd/system/" + service + ".service.d/01-use-ovs-slice.conf"))
+		}
+		if !wantCPUBalance {
+			Expect(files).To(HaveKey(triggerPath))
+			Expect(files).NotTo(HaveKey(configPath))
+			Expect(units).NotTo(HaveKey("cpubalance.service"))
+			Expect(units["ocp-tuned-one-shot.service"].Dropins).To(BeEmpty())
+			return
+		}
+
+		Expect(files).NotTo(HaveKey(triggerPath))
+		Expect(files).To(HaveKey(configPath))
+		config := files[configPath]
+		Expect(config.Mode).To(HaveValue(Equal(0644)))
+		Expect(config.Contents.Source).NotTo(BeNil())
+		encoded, ok := strings.CutPrefix(*config.Contents.Source, "data:text/plain;charset=utf-8;base64,")
+		Expect(ok).To(BeTrue())
+		content, err := base64.StdEncoding.DecodeString(encoded)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(content)).To(ContainSubstring(`shared = "(online - kubelet_pods + kubelet_reserved) & all_scheduled"`))
+
+		Expect(units).To(HaveKey("cpubalance.service"))
+		service := units["cpubalance.service"]
+		Expect(service.Enabled).To(HaveValue(BeTrue()))
+		Expect(service.Contents).To(HaveValue(And(
+			ContainSubstring("After=system.slice machine.slice ocp-tuned-one-shot.service\n"),
+			ContainSubstring("Before=kubelet.service\n"),
+			Not(ContainSubstring("Before=network.target")),
+			ContainSubstring("ExecReload=/bin/kill -HUP $MAINPID\n"),
+		)))
+		Expect(units).To(HaveKey("ocp-tuned-one-shot.service"))
+		Expect(units["ocp-tuned-one-shot.service"].Dropins).To(ConsistOf(And(
+			HaveField("Name", Equal("01-reload-cpubalance.conf")),
+			HaveField("Contents", HaveValue(ContainSubstring("ExecStartPost=-/usr/bin/systemctl --no-block try-reload-or-restart cpubalance.service\n"))),
+		)))
+	},
+		Entry("with the exact opt-in", map[string]string{"cpubalance": "new"}, true),
+		Entry("with no annotation", nil, false),
+		Entry("with an unknown value", map[string]string{"cpubalance": "old"}, false),
+	)
+})
+
+var _ = Describe("Machine Config invalid input", func() {
+	It("rejects a nil profile", func() {
+		_, err := New(nil, nil)
+		Expect(err).To(MatchError(ContainSubstring("profile is required")))
+	})
+
+	It("rejects a profile with no CPU configuration", func() {
+		profile := testutils.NewPerformanceProfile("test")
+		profile.Spec.CPU = nil
+		_, err := New(profile, nil)
+		Expect(err).To(MatchError(ContainSubstring("requires spec.cpu")))
+	})
+
+	It("rejects mixed CPUs without a shared CPU set", func() {
+		profile := testutils.NewPerformanceProfile("test")
+		profile.Spec.CPU.Shared = nil
+		_, err := New(profile, &components.MachineConfigOptions{MixedCPUsEnabled: true})
+		Expect(err).To(MatchError(ContainSubstring("requires spec.cpu.shared")))
+	})
+})
+
 func removeAllWhiteSpace(str string) string {
 	return spaceRegex.ReplaceAllString(str, "")
 }

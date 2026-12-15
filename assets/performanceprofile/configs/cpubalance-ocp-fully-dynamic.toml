@@ -1,0 +1,167 @@
+# Fully dynamic CPU mask management for an OVN-Kubernetes / OpenShift-style
+# node, replicating the semantics of OVN-K's OVS dynamic pinning
+# (go-controller/pkg/node/ovspinning/ovspinning_linux.go) and applying them
+# to the whole housekeeping side of the node, not just OVS.
+#
+# One shared pool: every CPU that is not exclusively assigned to a
+# guaranteed/pinned container, plus the kubelet reserved CPUs, capped
+# at what the root cgroup can actually schedule:
+#
+#     shared = (online - kubelet_pods + kubelet_reserved) & all_scheduled
+#
+# This is algebraically identical to OVN-K's
+#     (allocatable - exclusively pinned CPUs) ∪ reservedSystemCPUs.
+# The kubelet plugin derives
+#     kubelet_reserved = online - allocatable - kubelet_pods
+# (the GetAllocatableResources answer, scrubbed of live pod allocations
+# for kubelet <= 1.25), and that derivation is what collapses the two
+# forms:
+#     (online - kubelet_pods) + kubelet_reserved
+#       = (online - kubelet_reserved - kubelet_pods) + kubelet_reserved
+#       = (allocatable - kubelet_pods) + kubelet_reserved.
+#
+#   * The NRI trigger (see [nri] below) only decides when a pass runs;
+#     it is not a source. While cri-o is unreachable — or has NRI
+#     disabled — the max_loop_time safety net below keeps the masks
+#     fresh, and one pass runs after every reconnection so the current
+#     containers are accounted for.
+#
+# Sinks: /ovs.slice (OVS daemons), system.slice (systemd services),
+# machine.slice (machined/libvirt/podman-style workloads) and
+# /init.scope (systemd itself). Pod cgroups live in the sibling
+# kubepods.slice, so the exclusive sets kubelet writes for guaranteed
+# containers are never touched.
+#
+# Failure semantics (see README "The kubelet source" and OVN-K PR #7151,
+# "retain OVS affinity on pod resources query failures"):
+#   * A kubelet that answers slowly or not at all invalidates the kubelet
+#     bindings; the shared rule becomes unavailable and every sink skips,
+#     so the last applied mask stays on all three slices. OVN-K made the
+#     same choice in PR #7151: before it, a failed query silently narrowed
+#     OVS to reservedSystemCPUs, which may be too small for packet
+#     processing during a kubelet outage. The trade-off, accepted on both
+#     sides, is that the stale mask may overlap CPUs newly assigned to
+#     Guaranteed pods until the API recovers. cpubalance additionally
+#     bounds every RPC at 5s; OVN-K's GetAllocatableResources call
+#     carries no deadline, so a hung (not failing) kubelet stalls its
+#     whole tick loop.
+#   * Before kubelet has ever started, the unreachable API is not a
+#     failure but the no-kubelet state: kubelet_pods is empty and
+#     kubelet_reserved spans all online CPUs, so shared = all_scheduled.
+#     Boot widens housekeeping (masks and the affinity reset) to every
+#     CPU the root cgroup can schedule — correct while no pods exist —
+#     and the first pass after kubelet admits guaranteed pods (an NRI
+#     trigger or max_loop_time) narrows the pool again.
+#   * Applying the mask to a whole slice covers every task in the subtree —
+#     all threads of ovs-vswitchd/ovsdb-server, all services under
+#     system.slice, and anything spawned later — with no PID enumeration
+#     and no thread-list race. Children with their own cpuset.cpus keep
+#     only the intersection; if the intersection is empty the kernel falls
+#     back to the parent's mask (cgroup-v2 docs), so no child is ever
+#     starved — keep any AllowedCPUs= on units inside these slices a
+#     subset of the shared pool to preserve their meaning.
+
+[run]
+# NRI triggers a pass the moment a pinned container is created, updated
+# or stopped in cri-o. 1 s coalesces bursts (one pod creating several
+# containers) into one pass.
+min_loop_time = "1s"
+# Safety net for changes NRI does not see (CPU hotplug, a runtime
+# without NRI, a lost connection): one pass every 30 s regardless.
+max_loop_time = "30s"
+
+[cpu]
+all = "all"
+online = "online"
+
+[kubelet]
+socket = "/var/lib/kubelet/pod-resources/kubelet.sock"
+timeout = "5s"  # default per socket connection attempt or RPC
+# Union of CPU ids exclusively allocated to pods and containers: the
+# guaranteed QoS / CPU-pinned set.
+pods_read_var = "kubelet_pods"
+# online - allocatable - pods: the CPUs exclusive pod allocations can never
+# land on (reservedSystemCPUs, --reserved-cpus, ... as the running kubelet
+# applies them), scrubbed of pods for kubelet <= 1.25.
+reserved_read_var = "kubelet_reserved"
+
+[nri]
+# cri-o container events as the trigger: creation, resource update or
+# stop of a container carrying a cpuset runs the next pass (subject to
+# min_loop_time); a stop queues one extra delayed pass, because the
+# first sample can still see the assignment kubelet has not released.
+# Needs NRI enabled in cri-o — see examples/crio-nri.conf.
+# The default watch/exclude cgroup roots match this (systemd-driver)
+# layout already.
+socket = "/var/run/nri/nri.sock"
+
+[rules]
+# All online CPUs except exclusively pinned pod CPUs, plus the reserved
+# set that housekeeping (OVS, systemd services, VMs) may always use.
+# & binds tighter than + and -, hence the parentheses:
+# (online - kubelet_pods + kubelet_reserved) & all_scheduled.
+shared = "(online - kubelet_pods + kubelet_reserved) & all_scheduled"
+
+# Root cgroup: cpuset.cpus.effective is every CPU schedulable outside
+# cpuset partitions. CPUs exclusively held by a partition disappear
+# from it (cri-o's cpu-load-balancing.crio.io: disable turns the
+# container cgroup into an isolated partition), and the kernel would
+# only clamp them away from these slices anyway.
+[[cgroup]]
+name = "root"
+path = "/sys/fs/cgroup"
+read.cpus_effective = "all_scheduled"
+
+# OVS daemons (ovs-vswitchd, ovsdb-server) run in /ovs.slice. Writing the
+# slice's cpuset.cpus replaces OVN-K's per-thread sched_setaffinity loop
+# over /proc/<pid>/task: the kernel enforces the mask on every task in the
+# subtree at once, including threads created later.
+# DPDK note: PMD threads pin themselves via pmd-cpu-mask, which the kernel
+# ANDs with the slice mask — so PMD CPUs must stay *in* the mask (unlike
+# OVN-K, which subtracts them for ovs-vswitchd; with both daemons in one
+# slice that would leave PMDs with no CPUs at all).
+[[cgroup]]
+name = "ovs_slice"
+path = "/sys/fs/cgroup/ovs.slice"
+write.cpus = "shared"                # -> cpuset.cpus
+# Nodes without the performance-profile MachineConfig run OVS in
+# system.slice and have no /ovs.slice at all; optional keeps the one
+# config valid on both.
+optional = true
+# Clear any per-task affinity the daemons carry, so the slice mask
+# above is the only constraint on them (OVN-K's pinning used to set
+# it per thread).
+reset_affinity = "all"
+
+# systemd services: kubelet, CRI-O, sshd, ... all housekeeping.
+# kubelet.service with AllowedCPUs= (Node Tuning Operator) keeps only the
+# intersection with the shared pool — the reserved set, which is the
+# intended outcome.
+[[cgroup]]
+name = "system_slice"
+path = "/sys/fs/cgroup/system.slice"
+write.cpus = "shared"                # -> cpuset.cpus
+# tuned pins every daemon to the reserved CPUs at boot (fork-inherited
+# from pid 1), which no cgroup mask can widen; the reset clears that
+# on every mask change, so housekeeping follows the shared pool.
+reset_affinity = "all"
+
+# machined / libvirt / podman-style workloads and standalone CRI-O scopes.
+# Pod cgroups (kubepods.slice) are siblings, never children, so exclusive
+# pod CPUs are not affected.
+[[cgroup]]
+name = "machine_slice"
+path = "/sys/fs/cgroup/machine.slice"
+write.cpus = "shared"                # -> cpuset.cpus
+reset_affinity = "all"
+
+# systemd itself (pid 1, alone in init.scope). tuned pins it to the
+# reserved CPUs at boot and every service fork inherits that mask, so
+# daemons started later are born narrow; resetting pid 1 makes them
+# born wide. The cpuset write then keeps systemd itself off dedicated
+# pod CPUs.
+[[cgroup]]
+name = "init_scope"
+path = "/sys/fs/cgroup/init.scope"
+write.cpus = "shared"                # -> cpuset.cpus
+reset_affinity = "all"

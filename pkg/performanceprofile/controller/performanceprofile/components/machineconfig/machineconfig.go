@@ -76,6 +76,11 @@ const (
 	ovsDynamicPinningTriggerFile     = "ovs-enable-dynamic-cpu-affinity"
 	ovsDynamicPinningTriggerHostFile = "/var/lib/ovn-ic/etc/enable_dynamic_cpu_affinity"
 
+	cpubalanceConfigDir    = "/etc/cpubalance.d"
+	cpubalanceConfigFile   = "cpubalance-ocp-fully-dynamic.toml"
+	cpubalanceService      = "cpubalance.service"
+	cpubalanceReloadDropin = "01-reload-cpubalance.conf"
+
 	ovsDpdkCPUsConfigure = "ovs-dpdk-cpus-configure"
 
 	cpusetConfigure = "cpuset-configure"
@@ -134,6 +139,16 @@ const crioMinGOMAXPROCS = 4
 
 // New returns new machine configuration object for performance sensitive workloads
 func New(profile *performancev2.PerformanceProfile, opts *components.MachineConfigOptions) (*machineconfigv1.MachineConfig, error) {
+	if profile == nil {
+		return nil, fmt.Errorf("performance profile is required")
+	}
+	if profile.Spec.CPU == nil {
+		return nil, fmt.Errorf("performance profile %q requires spec.cpu", profile.Name)
+	}
+	if opts == nil {
+		opts = &components.MachineConfigOptions{}
+	}
+
 	name := GetMachineConfigName(profile.Name)
 	mc := &machineconfigv1.MachineConfig{
 		TypeMeta: metav1.TypeMeta{
@@ -186,6 +201,7 @@ func GetMachineConfigName(profileName string) string {
 }
 
 func getIgnitionConfig(profile *performancev2.PerformanceProfile, opts *components.MachineConfigOptions) (*igntypes.Config, error) {
+	cpuBalanceEnabled := profilecomponent.IsCPUBalanceEnabled(profile)
 	var scripts []string
 	ignitionConfig := &igntypes.Config{
 		Ignition: igntypes.Ignition{
@@ -370,16 +386,18 @@ func getIgnitionConfig(profile *performancev2.PerformanceProfile, opts *componen
 	})
 
 	// add ocp-tuned-one-shot service
-	ocpTunedOneShotServiceByteContent, err := assets.Configs.ReadFile(filepath.Join("configs", systemdServiceTunedOneShot))
+	tunedOneShot, err := embeddedEnabledUnit(systemdServiceTunedOneShot)
 	if err != nil {
 		return nil, err
 	}
-	ocpTunedOneShotServiceContent := string(ocpTunedOneShotServiceByteContent)
-	ignitionConfig.Systemd.Units = append(ignitionConfig.Systemd.Units, igntypes.Unit{
-		Contents: &ocpTunedOneShotServiceContent,
-		Enabled:  ptr.To(true),
-		Name:     systemdServiceTunedOneShot,
-	})
+	if cpuBalanceEnabled {
+		content, err := assets.Configs.ReadFile(filepath.Join("configs", cpubalanceReloadDropin))
+		if err != nil {
+			return nil, fmt.Errorf("read cpubalance reload drop-in: %w", err)
+		}
+		tunedOneShot.Dropins = []igntypes.Dropin{{Name: cpubalanceReloadDropin, Contents: ptr.To(string(content))}}
+	}
+	ignitionConfig.Systemd.Units = append(ignitionConfig.Systemd.Units, tunedOneShot)
 
 	if ok, ovsSliceName := MoveOvsIntoOwnSlice(); ok {
 		// Create the OVS slice that will lift the cpu restrictions for better kernel networking performance
@@ -411,12 +429,28 @@ func getIgnitionConfig(profile *performancev2.PerformanceProfile, opts *componen
 			addContent(ignitionConfig, serviceOvsSlice, "/etc/systemd/system/ovs-vswitchd.service.d/"+templateOvsSliceUsageFile, &ovsMode)
 		}
 
-		// Tell OVN-K to enable dynamic cpu pinning
-		content, err := getTemplatedOvsFile(assets.Configs, filepath.Join("configs", ovsDynamicPinningTriggerFile), ovsSliceName)
+		// Only one mechanism may manage OVS affinity.
+		if !cpuBalanceEnabled {
+			content, err := getTemplatedOvsFile(assets.Configs, filepath.Join("configs", ovsDynamicPinningTriggerFile), ovsSliceName)
+			if err != nil {
+				return nil, err
+			}
+			addContent(ignitionConfig, content, ovsDynamicPinningTriggerHostFile, &ovsMode)
+		}
+	}
+
+	if cpuBalanceEnabled {
+		content, err := assets.Configs.ReadFile(filepath.Join("configs", cpubalanceConfigFile))
+		if err != nil {
+			return nil, fmt.Errorf("read cpubalance configuration: %w", err)
+		}
+		addContent(ignitionConfig, content, filepath.Join(cpubalanceConfigDir, cpubalanceConfigFile), ptr.To(0644))
+
+		service, err := embeddedEnabledUnit(cpubalanceService)
 		if err != nil {
 			return nil, err
 		}
-		addContent(ignitionConfig, content, ovsDynamicPinningTriggerHostFile, &ovsMode)
+		ignitionConfig.Systemd.Units = append(ignitionConfig.Systemd.Units, service)
 	}
 
 	if opts.OvsDpdkCPUs != "" {
@@ -488,6 +522,14 @@ func getSystemdEnvironment(key string, value string) string {
 
 func getSystemdService(serviceName string) string {
 	return fmt.Sprintf("%s.service", serviceName)
+}
+
+func embeddedEnabledUnit(name string) (igntypes.Unit, error) {
+	content, err := assets.Configs.ReadFile(filepath.Join("configs", name))
+	if err != nil {
+		return igntypes.Unit{}, fmt.Errorf("read unit %s: %w", name, err)
+	}
+	return igntypes.Unit{Name: name, Enabled: ptr.To(true), Contents: ptr.To(string(content))}, nil
 }
 
 func getSystemdContent(options []*unit.UnitOption) (string, error) {
@@ -696,6 +738,9 @@ func renderCrioConfigSnippet(profile *performancev2.PerformanceProfile, src stri
 	}
 
 	if opts.MixedCPUsEnabled {
+		if profile.Spec.CPU.Shared == nil {
+			return nil, fmt.Errorf("performance profile %q requires spec.cpu.shared when mixed CPUs are enabled", profile.Name)
+		}
 		templateArgs[templateSharedCpus] = string(*profile.Spec.CPU.Shared)
 		templateArgs[templateCrioSharedCPUsAnnotation] = "cpu-shared.crio.io"
 	}

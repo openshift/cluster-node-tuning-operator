@@ -1,0 +1,268 @@
+apiVersion: machineconfiguration.openshift.io/v1
+kind: MachineConfig
+metadata:
+  labels:
+    machineconfiguration.openshift.io/role: worker-cnf
+    performance.openshift.io/weak-owner-reference-name: manual
+  name: 50-performance-manual
+spec:
+  baseOSExtensionsContainerImage: ""
+  config:
+    ignition:
+      config:
+        replace:
+          verification: {}
+      proxy: {}
+      security:
+        tls: {}
+      timeouts: {}
+      version: 3.2.0
+    passwd: {}
+    storage:
+      files:
+      - contents:
+          source: data:text/plain;charset=utf-8;base64,IyEvdXNyL2Jpbi9lbnYgYmFzaAoKc2V0IC1ldW8gcGlwZWZhaWwKCm5vZGVzX3BhdGg9Ii9zeXMvZGV2aWNlcy9zeXN0ZW0vbm9kZSIKaHVnZXBhZ2VzX2ZpbGU9IiR7bm9kZXNfcGF0aH0vbm9kZSR7TlVNQV9OT0RFfS9odWdlcGFnZXMvaHVnZXBhZ2VzLSR7SFVHRVBBR0VTX1NJWkV9a0IvbnJfaHVnZXBhZ2VzIgoKaWYgWyAhIC1mICIke2h1Z2VwYWdlc19maWxlfSIgXTsgdGhlbgogIGVjaG8gIkVSUk9SOiAke2h1Z2VwYWdlc19maWxlfSBkb2VzIG5vdCBleGlzdCIKICBleGl0IDEKZmkKCnRpbWVvdXQ9NjAKc2FtcGxlPTEKY3VycmVudF90aW1lPTAKd2hpbGUgWyAiJChjYXQgIiR7aHVnZXBhZ2VzX2ZpbGV9IikiIC1uZSAiJHtIVUdFUEFHRVNfQ09VTlR9IiBdOyBkbwogIGVjaG8gIiR7SFVHRVBBR0VTX0NPVU5UfSIgPiIke2h1Z2VwYWdlc19maWxlfSIKCiAgY3VycmVudF90aW1lPSQoKGN1cnJlbnRfdGltZSArIHNhbXBsZSkpCiAgaWYgWyAkY3VycmVudF90aW1lIC1ndCAkdGltZW91dCBdOyB0aGVuCiAgICBlY2hvICJFUlJPUjogJHtodWdlcGFnZXNfZmlsZX0gZG9lcyBub3QgaGF2ZSB0aGUgZXhwZWN0ZWQgbnVtYmVyIG9mIGh1Z2VwYWdlcyAke0hVR0VQQUdFU19DT1VOVH0iCiAgICBleGl0IDEKICBmaQoKICBzbGVlcCAkc2FtcGxlCmRvbmUK
+          verification: {}
+        group: {}
+        mode: 448
+        path: /usr/local/bin/hugepages-allocation.sh
+        user: {}
+      - contents:
+          source: data:text/plain;charset=utf-8;base64,IyEvdXNyL2Jpbi9iYXNoCgpzZXQgLWV1byBwaXBlZmFpbAoKZm9yIGNwdSBpbiAke09GRkxJTkVfQ1BVUy8vLC8gfTsKICBkbwogICAgb25saW5lX2NwdV9maWxlPSIvc3lzL2RldmljZXMvc3lzdGVtL2NwdS9jcHUkY3B1L29ubGluZSIKICAgIGlmIFsgISAtZiAiJHtvbmxpbmVfY3B1X2ZpbGV9IiBdOyB0aGVuCiAgICAgIGVjaG8gIkVSUk9SOiAke29ubGluZV9jcHVfZmlsZX0gZG9lcyBub3QgZXhpc3QsIGFib3J0IHNjcmlwdCBleGVjdXRpb24iCiAgICAgIGV4aXQgMQogICAgZmkKICBkb25lCgplY2hvICJBbGwgY3B1cyBvZmZsaW5lZCBleGlzdHMsIHNldCB0aGVtIG9mZmxpbmUiCgpmb3IgY3B1IGluICR7T0ZGTElORV9DUFVTLy8sLyB9OwogIGRvCiAgICBvbmxpbmVfY3B1X2ZpbGU9Ii9zeXMvZGV2aWNlcy9zeXN0ZW0vY3B1L2NwdSRjcHUvb25saW5lIgogICAgZWNobyAwID4gIiR7b25saW5lX2NwdV9maWxlfSIKICAgIGVjaG8gIm9mZmxpbmUgY3B1IG51bSAkY3B1IgogIGRvbmUKCg==
+          verification: {}
+        group: {}
+        mode: 448
+        path: /usr/local/bin/set-cpus-offline.sh
+        user: {}
+      - contents:
+          source: data:text/plain;charset=utf-8;base64,IyEvdXNyL2Jpbi9lbnYgYmFzaApzZXQgLWV1byBwaXBlZmFpbApzZXQgLXgKCiMgY29uc3QKU0VEPSIvdXNyL2Jpbi9zZWQiCiMgdHVuYWJsZSAtIG92ZXJyaWRhYmxlIGZvciB0ZXN0aW5nIHB1cnBvc2VzCklSUUJBTEFOQ0VfQ09ORj0iJHsxOi0vZXRjL3N5c2NvbmZpZy9pcnFiYWxhbmNlfSIKQ1JJT19PUklHX0JBTk5FRF9DUFVTPSIkezI6LS9ldGMvc3lzY29uZmlnL29yaWdfaXJxX2Jhbm5lZF9jcHVzfSIKTk9ORT0wCgojIEJBTk5FRF9DUFVTOiB0aGUgZmluYWwgaGV4IG1hc2sgd3JpdHRlbiB0byBJUlFCQUxBTkNFX0JBTk5FRF9DUFVTLgojICAgMS4gSWYgT1ZTX0RQREtfQ1BVUyBpcyBzZXQgKHZpYSBzeXN0ZW1kIEVudmlyb25tZW50KSwgYmFuIHRob3NlIENQVXMuCiMgICAyLiBPdGhlcndpc2UsIGRlZmF1bHQgdG8gMCAobm8gQ1BVcyBiYW5uZWQsIGFsbCBwYXJ0aWNpcGF0ZSBpbiBiYWxhbmNpbmcpLgppZiBbIC1uICIke09WU19EUERLX0NQVVM6LX0iIF07IHRoZW4KCUJBTk5FRF9DUFVTPSIke09WU19EUERLX0NQVVN9IgplbHNlCglCQU5ORURfQ1BVUz0iJHtOT05FfSIKZmkKClsgISAtZiAiJHtJUlFCQUxBTkNFX0NPTkZ9IiBdICYmIGV4aXQgMAoKJHtTRUR9IC1pICcvXlxzKklSUUJBTEFOQ0VfQkFOTkVEX0NQVVNcYi9kJyAiJHtJUlFCQUxBTkNFX0NPTkZ9IiB8fCBleGl0IDAKIyBDUFUgbnVtYmVycyB3aGljaCBoYXZlIHRoZWlyIGNvcnJlc3BvbmRpbmcgYml0cyBzZXQgdG8gb25lIGluIHRoaXMgbWFzawojIHdpbGwgbm90IGhhdmUgYW55IGlycSdzIGFzc2lnbmVkIHRvIHRoZW0gb24gcmViYWxhbmNlLgojIHNvIHplcm8gbWVhbnMgYWxsIGNwdXMgYXJlIHBhcnRpY2lwYXRpbmcgaW4gbG9hZCBiYWxhbmNpbmcuCmVjaG8gIklSUUJBTEFOQ0VfQkFOTkVEX0NQVVM9JHtCQU5ORURfQ1BVU30iID4+ICIke0lSUUJBTEFOQ0VfQ09ORn0iCgojIHdlIG5vdyBvd24gdGhpcyBjb25maWd1cmF0aW9uLiBCdXQgQ1JJLU8gaGFzIGNvZGUgdG8gcmVzdG9yZSB0aGUgY29uZmlndXJhdGlvbiwKIyBhbmQgdW50aWwgaXQgZ2FpbnMgdGhlIG9wdGlvbiB0byBkaXNhYmxlIHRoaXMgcmVzdG9yZSBmbG93LCB3ZSBuZWVkIHRvIG1ha2UKIyB0aGUgY29uZmlndXJhdGlvbiBjb25zaXN0ZW50IHN1Y2ggYXMgdGhlIENSSS1PIHJlc3RvcmUgd2lsbCBkbyBub3RoaW5nLgppZiBbIC1uICIke0NSSU9fT1JJR19CQU5ORURfQ1BVU30iIF0gJiYgWyAtZiAiJHtDUklPX09SSUdfQkFOTkVEX0NQVVN9IiBdOyB0aGVuCgllY2hvICIke0JBTk5FRF9DUFVTfSIgPiAiJHtDUklPX09SSUdfQkFOTkVEX0NQVVN9IgpmaQo=
+          verification: {}
+        group: {}
+        mode: 448
+        path: /usr/local/bin/clear-irqbalance-banned-cpus.sh
+        user: {}
+      - contents:
+          source: data:text/plain;charset=utf-8;base64,CltjcmlvLnJ1bnRpbWVdCmluZnJhX2N0cl9jcHVzZXQgPSAiMCIKCm1pbl9pbmplY3RlZF9nb21heHByb2NzID0gNAoKCgojIFRoZSBDUkktTyB3aWxsIGNoZWNrIHRoZSBhbGxvd2VkX2Fubm90YXRpb25zIHVuZGVyIHRoZSBydW50aW1lIGhhbmRsZXIgYW5kIGFwcGx5IGhpZ2gtcGVyZm9ybWFuY2UgaG9va3Mgd2hlbiBvbmUgb2YKIyBoaWdoLXBlcmZvcm1hbmNlIGFubm90YXRpb25zIHByZXNlbnRzIHVuZGVyIGl0LgojIFdlIHNob3VsZCBwcm92aWRlIHRoZSBydW50aW1lX3BhdGggYmVjYXVzZSB3ZSBuZWVkIHRvIGluZm9ybSB0aGF0IHdlIHdhbnQgdG8gcmUtdXNlIHJ1bmMgYmluYXJ5IGFuZCB3ZQojIGRvIG5vdCBoYXZlIGhpZ2gtcGVyZm9ybWFuY2UgYmluYXJ5IHVuZGVyIHRoZSAkUEFUSCB0aGF0IHdpbGwgcG9pbnQgdG8gaXQuCltjcmlvLnJ1bnRpbWUucnVudGltZXMuaGlnaC1wZXJmb3JtYW5jZV0KaW5oZXJpdF9kZWZhdWx0X3J1bnRpbWUgPSB0cnVlCmV4ZWNfY3B1X2FmZmluaXR5ID0gImZpcnN0IgpkZWZhdWx0X2Fubm90YXRpb25zID0geyJydW4ub2NpLnN5c3RlbWQuc3ViZ3JvdXAiID0gIiJ9CmFsbG93ZWRfYW5ub3RhdGlvbnMgPSBbImNwdS1sb2FkLWJhbGFuY2luZy5jcmlvLmlvIiwgImNwdS1xdW90YS5jcmlvLmlvIiwgImlycS1sb2FkLWJhbGFuY2luZy5jcmlvLmlvIiwgImNwdS1jLXN0YXRlcy5jcmlvLmlvIiwgImNwdS1mcmVxLWdvdmVybm9yLmNyaW8uaW8iXQo=
+          verification: {}
+        group: {}
+        mode: 420
+        path: /etc/crio/crio.conf.d/99-runtimes.conf
+        user: {}
+      - contents:
+          source: data:text/plain;charset=utf-8;base64,IyEvYmluL2Jhc2gKCiMgY3B1c2V0LWNvbmZpZ3VyZS5zaCBjb25maWd1cmVzIHRocmVlIGNwdXNldHMgaW4gcHJlcGFyYXRpb24gZm9yIGFsbG93aW5nIGNvbnRhaW5lcnMgdG8gaGF2ZSBjcHUgbG9hZCBiYWxhbmNpbmcgZGlzYWJsZWQuCiMgVG8gY29uZmlndXJlIGEgY3B1c2V0IHRvIGhhdmUgbG9hZCBiYWxhbmNlIGRpc2FibGVkIChvbiBjZ3JvdXAgdjEpLCBhIGNwdXNldCBjZ3JvdXAgbXVzdCBoYXZlIGBjcHVzZXQuc2NoZWRfbG9hZF9iYWxhbmNlYAojIHNldCB0byAwIChkaXNhYmxlKSwgYW5kIGFueSBjcHVzZXQgdGhhdCBjb250YWlucyB0aGUgc2FtZSBzZXQgYXMgYGNwdXNldC5jcHVzYCBtdXN0IGFsc28gaGF2ZSBgY3B1c2V0LnNjaGVkX2xvYWRfYmFsYW5jZWAgc2V0IHRvIGRpc2FibGVkLgoKc2V0IC1ldW8gcGlwZWZhaWwKCmlmIHRlc3QgIiQoc3RhdCAtZiAtYyVUIC9zeXMvZnMvY2dyb3VwKSIgPSAiY2dyb3VwMmZzIjsgdGhlbgoJZWNobyAiTm9kZSBpcyB1c2luZyBjZ3JvdXAgdjIsIG5vIGNvbmZpZ3VyYXRpb24gbmVlZGVkIgoJZXhpdCAwCmZpCgpyb290PS9zeXMvZnMvY2dyb3VwL2NwdXNldApzeXN0ZW09IiRyb290Ii9zeXN0ZW0uc2xpY2UKbWFjaGluZT0iJHJvb3QiL21hY2hpbmUuc2xpY2UKCm92c3NsaWNlPSIke3Jvb3R9L292cy5zbGljZSIKb3Zzc2xpY2Vfc3lzdGVtZD0iL3N5cy9mcy9jZ3JvdXAvcGlkcy9vdnMuc2xpY2UiCgojIEFzIHN1Y2gsIHRoZSByb290IGNncm91cCBuZWVkcyB0byBoYXZlIGNwdXNldC5zY2hlZF9sb2FkX2JhbGFuY2U9MC4gCmVjaG8gMCA+ICIkcm9vdCIvY3B1c2V0LnNjaGVkX2xvYWRfYmFsYW5jZQoKIyBIb3dldmVyLCB0aGlzIHdvdWxkIHByZXNlbnQgYSBwcm9ibGVtIGZvciBzeXN0ZW0gZGFlbW9ucywgd2hpY2ggc2hvdWxkIGhhdmUgbG9hZCBiYWxhbmNpbmcgZW5hYmxlZC4KIyBBcyBzdWNoLCBhIHNlY29uZCBjcHVzZXQgbXVzdCBiZSBjcmVhdGVkLCBoZXJlIGR1YmJlZCBgc3lzdGVtYCwgd2hpY2ggd2lsbCB0YWtlIGFsbCBzeXN0ZW0gZGFlbW9ucy4KIyBTaW5jZSBzeXN0ZW1kIHN0YXJ0cyBpdHMgY2hpbGRyZW4gd2l0aCB0aGUgY3B1c2V0IGl0IGlzIGluLCBtb3Zpbmcgc3lzdGVtZCB3aWxsIGVuc3VyZSBhbGwgcHJvY2Vzc2VzIHN5c3RlbWQgYmVnaW5zIHdpbGwgYmUgaW4gdGhlIGNvcnJlY3QgY2dyb3VwLgpta2RpciAtcCAiJHN5c3RlbSIKIyBjcHVzZXQubWVtcyBtdXN0IGJlIGluaXRpYWxpemVkIG9yIHByb2Nlc3NlcyB3aWxsIGZhaWwgdG8gYmUgbW92ZWQgaW50byBpdC4KY2F0ICIkcm9vdC9jcHVzZXQubWVtcyIgPiAiJHN5c3RlbSIvY3B1c2V0Lm1lbXMKIyBSZXRyaWV2ZSB0aGUgY3B1c2V0IG9mIHN5c3RlbWQsIGFuZCB3cml0ZSBpdCB0byBjcHVzZXQuY3B1cyBvZiB0aGUgc3lzdGVtIGNncm91cC4KcmVzZXJ2ZWRfc2V0PSQodGFza3NldCAtY3AgIDEgIHwgYXdrICdORnsgcHJpbnQgJE5GIH0nKQplY2hvICIkcmVzZXJ2ZWRfc2V0IiA+ICIkc3lzdGVtIi9jcHVzZXQuY3B1cwoKIyBBbmQgbW92ZSB0aGUgc3lzdGVtIHByb2Nlc3NlcyBpbnRvIGl0LgojIE5vdGUsIHNvbWUga2VybmVsIHRocmVhZHMgd2lsbCBmYWlsIHRvIGJlIG1vdmVkIHdpdGggIkludmFsaWQgQXJndW1lbnQiLiBUaGlzIHNob3VsZCBiZSBpZ25vcmVkLgpmb3IgcHJvY2VzcyBpbiAkKGNhdCAiJHJvb3QiL2Nncm91cC5wcm9jcyB8IHNvcnQgLXIpOyBkbwoJZWNobyAkcHJvY2VzcyA+ICIkc3lzdGVtIi9jZ3JvdXAucHJvY3MgMj4mMSB8IGdyZXAgLXYgIkludmFsaWQgQXJndW1lbnQiIHx8IHRydWU7CmRvbmUKCiMgRmluYWxseSwgYSB0aGUgYG1hY2hpbmUuc2xpY2VgIGNncm91cCBtdXN0IGJlIHByZWNvbmZpZ3VyZWQuIFBvZG1hbiB3aWxsIGNyZWF0ZSBjb250YWluZXJzIGFuZCBtb3ZlIHRoZW0gaW50byB0aGUgYG1hY2hpbmUuc2xpY2VgLCBidXQgdGhlcmUncwojIG5vIHdheSB0byB0ZWxsIHBvZG1hbiB0byB1cGRhdGUgbWFjaGluZS5zbGljZSB0byBub3QgaGF2ZSB0aGUgZnVsbCBzZXQgb2YgY3B1cy4gSW5zdGVhZCBvZiBkaXNhYmxpbmcgbG9hZCBiYWxhbmNpbmcgaW4gaXQsIHdlIGNhbiBwcmUtY3JlYXRlIGl0LgojIHdpdGggdGhlIHJlc2VydmVkIENQVXMgc2V0IGFoZWFkIG9mIHRpbWUsIHNvIHdoZW4gaXNvbGF0ZWQgcHJvY2Vzc2VzIGJlZ2luLCB0aGUgY2dyb3VwIGRvZXMgbm90IGhhdmUgYW4gb3ZlcmxhcHBpbmcgY3B1c2V0IGJldHdlZW4gbWFjaGluZS5zbGljZSBhbmQgaXNvbGF0ZWQgY29udGFpbmVycy4KbWtkaXIgLXAgIiRtYWNoaW5lIgoKIyBJdCdzIHVubGlrZWx5LCBidXQgcG9zc2libGUsIHRoYXQgdGhpcyBjcHVzZXQgYWxyZWFkeSBleGlzdGVkLiBJdGVyYXRlIGp1c3QgaW4gY2FzZS4KZm9yIGZpbGUgaW4gJChmaW5kICIkbWFjaGluZSIgLW5hbWUgY3B1c2V0LmNwdXMgfCBzb3J0IC1yKTsgZG8gZWNobyAiJHJlc2VydmVkX3NldCIgPiAiJGZpbGUiOyBkb25lCgojIE9WUyBpcyBydW5uaW5nIGluIGl0cyBvd24gc2xpY2UgdGhhdCBzcGFucyBhbGwgY3B1cy4gVGhlIHJlYWwgYWZmaW5pdHkgaXMgbWFuYWdlZCBieSBPVk4tSyBvdm5rdWJlLW5vZGUgZGFlbW9uc2V0CiMgTWFrZSBzdXJlIHRoaXMgc2xpY2Ugd2lsbCBub3QgZW5hYmxlIGNwdSBiYWxhbmNpbmcgZm9yIG90aGVyIHNsaWNlIGNvbmZpZ3VyZWQgYnkgdGhpcyBzY3JpcHQuCiMgVGhpcyBtaWdodCBzZWVtIGNvdW50ZXItaW50dWl0aXZlLCBidXQgdGhpcyB3aWxsIGFjdHVhbGx5IE5PVCBkaXNhYmxlIGNwdSBiYWxhbmNpbmcgZm9yIE9WUyBpdHNlbGYuCiMgLSBPVlMgaGFzIGFjY2VzcyB0byByZXNlcnZlZCBjcHVzLCBidXQgdGhvc2UgaGF2ZSBiYWxhbmNpbmcgZW5hYmxlZCB2aWEgdGhlIGBzeXN0ZW1gIGNncm91cCBjcmVhdGVkIGFib3ZlCiMgLSBPVlMgaGFzIGFjY2VzcyB0byBpc29sYXRlZCBjcHVzIHRoYXQgYXJlIGN1cnJlbnRseSBub3QgYXNzaWduZWQgdG8gcGlubmVkIHBvZHMuIFRob3NlIGhhdmUgYmFsYW5jaW5nIGVuYWJsZWQgYnkgdGhlCiMgICBwb2RzIHJ1bm5pbmcgdGhlcmUgKGJ1cnN0YWJsZSBhbmQgYmVzdC1lZmZvcnQgcG9kcyBoYXZlIGJhbGFuY2luZyBlbmFibGVkIGluIHRoZSBjb250YWluZXIgY2dyb3VwIGFuZCBhY2Nlc3MgdG8gYWxsCiMgICB1bnBpbm5lZCBjcHVzKS4KCiMgc3lzdGVtZCBkb2VzIG5vdCBtYW5hZ2UgdGhlIGNwdXNldCBjZ3JvdXAgY29udHJvbGxlciwgc28gbW92ZSBldmVyeXRoaW5nIGZyb20gdGhlIG1hbmFnZWQgcGlkcyBjb250cm9sbGVyJ3Mgb3ZzLnNsaWNlCiMgdG8gdGhlIGNwdXNldCBjb250cm9sbGVyLgoKIyBDcmVhdGUgdGhlIG92cy5zbGljZQpta2RpciAtcCAiJG92c3NsaWNlIgplY2hvIDAgPiAiJG92c3NsaWNlIi9jcHVzZXQuc2NoZWRfbG9hZF9iYWxhbmNlCmNhdCAiJHJvb3QiL2NwdXNldC5jcHVzID4gIiRvdnNzbGljZSIvY3B1c2V0LmNwdXMKY2F0ICIkcm9vdCIvY3B1c2V0Lm1lbXMgPiAiJG92c3NsaWNlIi9jcHVzZXQubWVtcwoKIyBNb3ZlIE9WUyBvdmVyCmZvciBwcm9jZXNzIGluICQoY2F0ICIkb3Zzc2xpY2Vfc3lzdGVtZCIvKi9jZ3JvdXAucHJvY3MgfCBzb3J0IC1yKTsgZG8KICAgICAgICBlY2hvICRwcm9jZXNzID4gIiRvdnNzbGljZSIvY2dyb3VwLnByb2NzIDI+JjEgfCBncmVwIC12ICJJbnZhbGlkIEFyZ3VtZW50IiB8fCB0cnVlOwpkb25lCg==
+          verification: {}
+        group: {}
+        mode: 448
+        path: /usr/local/bin/cpuset-configure.sh
+        user: {}
+      - contents:
+          source: data:text/plain;charset=utf-8;base64,IyBNYW5hZ2VkIGJ5IHRoZSBOb2RlIFR1bmluZyBPcGVyYXRvci4gRG8gbm90IGVkaXQuCiMKIyBUaGlzIGZpbGUgc2hhZG93cyB0aGUgZGVmYXVsdCByZWFkLW9ubHkgcnVsZSAvdXNyL2xpYi91ZGV2L3J1bGVzLmQvNDAtcmVkaGF0LWhvdHBsdWcucnVsZXMsCiMgd2hpY2ggcmUtb25saW5lcyBDUFVzIG9uIHVkZXYgImFkZCIgZXZlbnRzIGFuZCByYWNlcyBOVE8ncyBzZXQtY3B1cy1vZmZsaW5lCiMgc2VydmljZSwgcmUtb25saW5pbmcgQ1BVcyB0aGUgcHJvZmlsZSBvZmZsaW5lZC4gVGhpcyBlbXB0eSBmaWxlIG92ZXJyaWRlcyB0aGF0CiMgcnVsZSBhbmQga2VlcHMgdGhlIG9mZmxpbmVkIENQVXMgb2ZmbGluZS4gV3JpdHRlbiBvbmx5IHdoZW4gc3BlYy5jcHUub2ZmbGluZWQgaXMgc2V0Lgo=
+          verification: {}
+        group: {}
+        mode: 420
+        path: /etc/udev/rules.d/40-redhat-hotplug.rules
+        user: {}
+      - contents:
+          source: data:text/plain;charset=utf-8;base64,W1VuaXRdCkRlc2NyaXB0aW9uPVRvcCBsZXZlbCBzbGljZSB1c2VkIHRvIGdpdmUgb3BlbnZzd2l0Y2ggYWNjZXNzIHRvIGFuIHVucmVzdHJpY3RlZCBzZXQgb2YgY3B1cwoKW1NsaWNlXQo=
+          verification: {}
+        group: {}
+        mode: 420
+        path: /etc/systemd/system/ovs.slice
+        user: {}
+      - contents:
+          source: data:text/plain;charset=utf-8;base64,W1NlcnZpY2VdClNsaWNlPW92cy5zbGljZQo=
+          verification: {}
+        group: {}
+        mode: 420
+        path: /etc/systemd/system/openvswitch.service.d/01-use-ovs-slice.conf
+        user: {}
+      - contents:
+          source: data:text/plain;charset=utf-8;base64,W1NlcnZpY2VdClNsaWNlPW92cy5zbGljZQo=
+          verification: {}
+        group: {}
+        mode: 420
+        path: /etc/systemd/system/ovsdb-server.service.d/01-use-ovs-slice.conf
+        user: {}
+      - contents:
+          source: data:text/plain;charset=utf-8;base64,W1NlcnZpY2VdClNsaWNlPW92cy5zbGljZQo=
+          verification: {}
+        group: {}
+        mode: 420
+        path: /etc/systemd/system/ovs-vswitchd.service.d/01-use-ovs-slice.conf
+        user: {}
+      - contents:
+          source: data:text/plain;charset=utf-8;base64,IyBGdWxseSBkeW5hbWljIENQVSBtYXNrIG1hbmFnZW1lbnQgZm9yIGFuIE9WTi1LdWJlcm5ldGVzIC8gT3BlblNoaWZ0LXN0eWxlCiMgbm9kZSwgcmVwbGljYXRpbmcgdGhlIHNlbWFudGljcyBvZiBPVk4tSydzIE9WUyBkeW5hbWljIHBpbm5pbmcKIyAoZ28tY29udHJvbGxlci9wa2cvbm9kZS9vdnNwaW5uaW5nL292c3Bpbm5pbmdfbGludXguZ28pIGFuZCBhcHBseWluZyB0aGVtCiMgdG8gdGhlIHdob2xlIGhvdXNla2VlcGluZyBzaWRlIG9mIHRoZSBub2RlLCBub3QganVzdCBPVlMuCiMKIyBPbmUgc2hhcmVkIHBvb2w6IGV2ZXJ5IENQVSB0aGF0IGlzIG5vdCBleGNsdXNpdmVseSBhc3NpZ25lZCB0byBhCiMgZ3VhcmFudGVlZC9waW5uZWQgY29udGFpbmVyLCBwbHVzIHRoZSBrdWJlbGV0IHJlc2VydmVkIENQVXMsIGNhcHBlZAojIGF0IHdoYXQgdGhlIHJvb3QgY2dyb3VwIGNhbiBhY3R1YWxseSBzY2hlZHVsZToKIwojICAgICBzaGFyZWQgPSAob25saW5lIC0ga3ViZWxldF9wb2RzICsga3ViZWxldF9yZXNlcnZlZCkgJiBhbGxfc2NoZWR1bGVkCiMKIyBUaGlzIGlzIGFsZ2VicmFpY2FsbHkgaWRlbnRpY2FsIHRvIE9WTi1LJ3MKIyAgICAgKGFsbG9jYXRhYmxlIC0gZXhjbHVzaXZlbHkgcGlubmVkIENQVXMpIOKIqiByZXNlcnZlZFN5c3RlbUNQVXMuCiMgVGhlIGt1YmVsZXQgcGx1Z2luIGRlcml2ZXMKIyAgICAga3ViZWxldF9yZXNlcnZlZCA9IG9ubGluZSAtIGFsbG9jYXRhYmxlIC0ga3ViZWxldF9wb2RzCiMgKHRoZSBHZXRBbGxvY2F0YWJsZVJlc291cmNlcyBhbnN3ZXIsIHNjcnViYmVkIG9mIGxpdmUgcG9kIGFsbG9jYXRpb25zCiMgZm9yIGt1YmVsZXQgPD0gMS4yNSksIGFuZCB0aGF0IGRlcml2YXRpb24gaXMgd2hhdCBjb2xsYXBzZXMgdGhlIHR3bwojIGZvcm1zOgojICAgICAob25saW5lIC0ga3ViZWxldF9wb2RzKSArIGt1YmVsZXRfcmVzZXJ2ZWQKIyAgICAgICA9IChvbmxpbmUgLSBrdWJlbGV0X3Jlc2VydmVkIC0ga3ViZWxldF9wb2RzKSArIGt1YmVsZXRfcmVzZXJ2ZWQKIyAgICAgICA9IChhbGxvY2F0YWJsZSAtIGt1YmVsZXRfcG9kcykgKyBrdWJlbGV0X3Jlc2VydmVkLgojCiMgICAqIFRoZSBOUkkgdHJpZ2dlciAoc2VlIFtucmldIGJlbG93KSBvbmx5IGRlY2lkZXMgd2hlbiBhIHBhc3MgcnVuczsKIyAgICAgaXQgaXMgbm90IGEgc291cmNlLiBXaGlsZSBjcmktbyBpcyB1bnJlYWNoYWJsZSDigJQgb3IgaGFzIE5SSQojICAgICBkaXNhYmxlZCDigJQgdGhlIG1heF9sb29wX3RpbWUgc2FmZXR5IG5ldCBiZWxvdyBrZWVwcyB0aGUgbWFza3MKIyAgICAgZnJlc2gsIGFuZCBvbmUgcGFzcyBydW5zIGFmdGVyIGV2ZXJ5IHJlY29ubmVjdGlvbiBzbyB0aGUgY3VycmVudAojICAgICBjb250YWluZXJzIGFyZSBhY2NvdW50ZWQgZm9yLgojCiMgU2lua3M6IC9vdnMuc2xpY2UgKE9WUyBkYWVtb25zKSwgc3lzdGVtLnNsaWNlIChzeXN0ZW1kIHNlcnZpY2VzKSwKIyBtYWNoaW5lLnNsaWNlIChtYWNoaW5lZC9saWJ2aXJ0L3BvZG1hbi1zdHlsZSB3b3JrbG9hZHMpIGFuZAojIC9pbml0LnNjb3BlIChzeXN0ZW1kIGl0c2VsZikuIFBvZCBjZ3JvdXBzIGxpdmUgaW4gdGhlIHNpYmxpbmcKIyBrdWJlcG9kcy5zbGljZSwgc28gdGhlIGV4Y2x1c2l2ZSBzZXRzIGt1YmVsZXQgd3JpdGVzIGZvciBndWFyYW50ZWVkCiMgY29udGFpbmVycyBhcmUgbmV2ZXIgdG91Y2hlZC4KIwojIEZhaWx1cmUgc2VtYW50aWNzIChzZWUgUkVBRE1FICJUaGUga3ViZWxldCBzb3VyY2UiIGFuZCBPVk4tSyBQUiAjNzE1MSwKIyAicmV0YWluIE9WUyBhZmZpbml0eSBvbiBwb2QgcmVzb3VyY2VzIHF1ZXJ5IGZhaWx1cmVzIik6CiMgICAqIEEga3ViZWxldCB0aGF0IGFuc3dlcnMgc2xvd2x5IG9yIG5vdCBhdCBhbGwgaW52YWxpZGF0ZXMgdGhlIGt1YmVsZXQKIyAgICAgYmluZGluZ3M7IHRoZSBzaGFyZWQgcnVsZSBiZWNvbWVzIHVuYXZhaWxhYmxlIGFuZCBldmVyeSBzaW5rIHNraXBzLAojICAgICBzbyB0aGUgbGFzdCBhcHBsaWVkIG1hc2sgc3RheXMgb24gYWxsIHRocmVlIHNsaWNlcy4gT1ZOLUsgbWFkZSB0aGUKIyAgICAgc2FtZSBjaG9pY2UgaW4gUFIgIzcxNTE6IGJlZm9yZSBpdCwgYSBmYWlsZWQgcXVlcnkgc2lsZW50bHkgbmFycm93ZWQKIyAgICAgT1ZTIHRvIHJlc2VydmVkU3lzdGVtQ1BVcywgd2hpY2ggbWF5IGJlIHRvbyBzbWFsbCBmb3IgcGFja2V0CiMgICAgIHByb2Nlc3NpbmcgZHVyaW5nIGEga3ViZWxldCBvdXRhZ2UuIFRoZSB0cmFkZS1vZmYsIGFjY2VwdGVkIG9uIGJvdGgKIyAgICAgc2lkZXMsIGlzIHRoYXQgdGhlIHN0YWxlIG1hc2sgbWF5IG92ZXJsYXAgQ1BVcyBuZXdseSBhc3NpZ25lZCB0bwojICAgICBHdWFyYW50ZWVkIHBvZHMgdW50aWwgdGhlIEFQSSByZWNvdmVycy4gY3B1YmFsYW5jZSBhZGRpdGlvbmFsbHkKIyAgICAgYm91bmRzIGV2ZXJ5IFJQQyBhdCA1czsgT1ZOLUsncyBHZXRBbGxvY2F0YWJsZVJlc291cmNlcyBjYWxsCiMgICAgIGNhcnJpZXMgbm8gZGVhZGxpbmUsIHNvIGEgaHVuZyAobm90IGZhaWxpbmcpIGt1YmVsZXQgc3RhbGxzIGl0cwojICAgICB3aG9sZSB0aWNrIGxvb3AuCiMgICAqIEJlZm9yZSBrdWJlbGV0IGhhcyBldmVyIHN0YXJ0ZWQsIHRoZSB1bnJlYWNoYWJsZSBBUEkgaXMgbm90IGEKIyAgICAgZmFpbHVyZSBidXQgdGhlIG5vLWt1YmVsZXQgc3RhdGU6IGt1YmVsZXRfcG9kcyBpcyBlbXB0eSBhbmQKIyAgICAga3ViZWxldF9yZXNlcnZlZCBzcGFucyBhbGwgb25saW5lIENQVXMsIHNvIHNoYXJlZCA9IGFsbF9zY2hlZHVsZWQuCiMgICAgIEJvb3Qgd2lkZW5zIGhvdXNla2VlcGluZyAobWFza3MgYW5kIHRoZSBhZmZpbml0eSByZXNldCkgdG8gZXZlcnkKIyAgICAgQ1BVIHRoZSByb290IGNncm91cCBjYW4gc2NoZWR1bGUg4oCUIGNvcnJlY3Qgd2hpbGUgbm8gcG9kcyBleGlzdCDigJQKIyAgICAgYW5kIHRoZSBmaXJzdCBwYXNzIGFmdGVyIGt1YmVsZXQgYWRtaXRzIGd1YXJhbnRlZWQgcG9kcyAoYW4gTlJJCiMgICAgIHRyaWdnZXIgb3IgbWF4X2xvb3BfdGltZSkgbmFycm93cyB0aGUgcG9vbCBhZ2Fpbi4KIyAgICogQXBwbHlpbmcgdGhlIG1hc2sgdG8gYSB3aG9sZSBzbGljZSBjb3ZlcnMgZXZlcnkgdGFzayBpbiB0aGUgc3VidHJlZSDigJQKIyAgICAgYWxsIHRocmVhZHMgb2Ygb3ZzLXZzd2l0Y2hkL292c2RiLXNlcnZlciwgYWxsIHNlcnZpY2VzIHVuZGVyCiMgICAgIHN5c3RlbS5zbGljZSwgYW5kIGFueXRoaW5nIHNwYXduZWQgbGF0ZXIg4oCUIHdpdGggbm8gUElEIGVudW1lcmF0aW9uCiMgICAgIGFuZCBubyB0aHJlYWQtbGlzdCByYWNlLiBDaGlsZHJlbiB3aXRoIHRoZWlyIG93biBjcHVzZXQuY3B1cyBrZWVwCiMgICAgIG9ubHkgdGhlIGludGVyc2VjdGlvbjsgaWYgdGhlIGludGVyc2VjdGlvbiBpcyBlbXB0eSB0aGUga2VybmVsIGZhbGxzCiMgICAgIGJhY2sgdG8gdGhlIHBhcmVudCdzIG1hc2sgKGNncm91cC12MiBkb2NzKSwgc28gbm8gY2hpbGQgaXMgZXZlcgojICAgICBzdGFydmVkIOKAlCBrZWVwIGFueSBBbGxvd2VkQ1BVcz0gb24gdW5pdHMgaW5zaWRlIHRoZXNlIHNsaWNlcyBhCiMgICAgIHN1YnNldCBvZiB0aGUgc2hhcmVkIHBvb2wgdG8gcHJlc2VydmUgdGhlaXIgbWVhbmluZy4KCltydW5dCiMgTlJJIHRyaWdnZXJzIGEgcGFzcyB0aGUgbW9tZW50IGEgcGlubmVkIGNvbnRhaW5lciBpcyBjcmVhdGVkLCB1cGRhdGVkCiMgb3Igc3RvcHBlZCBpbiBjcmktby4gMSBzIGNvYWxlc2NlcyBidXJzdHMgKG9uZSBwb2QgY3JlYXRpbmcgc2V2ZXJhbAojIGNvbnRhaW5lcnMpIGludG8gb25lIHBhc3MuCm1pbl9sb29wX3RpbWUgPSAiMXMiCiMgU2FmZXR5IG5ldCBmb3IgY2hhbmdlcyBOUkkgZG9lcyBub3Qgc2VlIChDUFUgaG90cGx1ZywgYSBydW50aW1lCiMgd2l0aG91dCBOUkksIGEgbG9zdCBjb25uZWN0aW9uKTogb25lIHBhc3MgZXZlcnkgMzAgcyByZWdhcmRsZXNzLgptYXhfbG9vcF90aW1lID0gIjMwcyIKCltjcHVdCmFsbCA9ICJhbGwiCm9ubGluZSA9ICJvbmxpbmUiCgpba3ViZWxldF0Kc29ja2V0ID0gIi92YXIvbGliL2t1YmVsZXQvcG9kLXJlc291cmNlcy9rdWJlbGV0LnNvY2siCnRpbWVvdXQgPSAiNXMiICAjIGRlZmF1bHQgcGVyIHNvY2tldCBjb25uZWN0aW9uIGF0dGVtcHQgb3IgUlBDCiMgVW5pb24gb2YgQ1BVIGlkcyBleGNsdXNpdmVseSBhbGxvY2F0ZWQgdG8gcG9kcyBhbmQgY29udGFpbmVyczogdGhlCiMgZ3VhcmFudGVlZCBRb1MgLyBDUFUtcGlubmVkIHNldC4KcG9kc19yZWFkX3ZhciA9ICJrdWJlbGV0X3BvZHMiCiMgb25saW5lIC0gYWxsb2NhdGFibGUgLSBwb2RzOiB0aGUgQ1BVcyBleGNsdXNpdmUgcG9kIGFsbG9jYXRpb25zIGNhbiBuZXZlcgojIGxhbmQgb24gKHJlc2VydmVkU3lzdGVtQ1BVcywgLS1yZXNlcnZlZC1jcHVzLCAuLi4gYXMgdGhlIHJ1bm5pbmcga3ViZWxldAojIGFwcGxpZXMgdGhlbSksIHNjcnViYmVkIG9mIHBvZHMgZm9yIGt1YmVsZXQgPD0gMS4yNS4KcmVzZXJ2ZWRfcmVhZF92YXIgPSAia3ViZWxldF9yZXNlcnZlZCIKCltucmldCiMgY3JpLW8gY29udGFpbmVyIGV2ZW50cyBhcyB0aGUgdHJpZ2dlcjogY3JlYXRpb24sIHJlc291cmNlIHVwZGF0ZSBvcgojIHN0b3Agb2YgYSBjb250YWluZXIgY2FycnlpbmcgYSBjcHVzZXQgcnVucyB0aGUgbmV4dCBwYXNzIChzdWJqZWN0IHRvCiMgbWluX2xvb3BfdGltZSk7IGEgc3RvcCBxdWV1ZXMgb25lIGV4dHJhIGRlbGF5ZWQgcGFzcywgYmVjYXVzZSB0aGUKIyBmaXJzdCBzYW1wbGUgY2FuIHN0aWxsIHNlZSB0aGUgYXNzaWdubWVudCBrdWJlbGV0IGhhcyBub3QgcmVsZWFzZWQuCiMgTmVlZHMgTlJJIGVuYWJsZWQgaW4gY3JpLW8g4oCUIHNlZSBleGFtcGxlcy9jcmlvLW5yaS5jb25mLgojIFRoZSBkZWZhdWx0IHdhdGNoL2V4Y2x1ZGUgY2dyb3VwIHJvb3RzIG1hdGNoIHRoaXMgKHN5c3RlbWQtZHJpdmVyKQojIGxheW91dCBhbHJlYWR5Lgpzb2NrZXQgPSAiL3Zhci9ydW4vbnJpL25yaS5zb2NrIgoKW3J1bGVzXQojIEFsbCBvbmxpbmUgQ1BVcyBleGNlcHQgZXhjbHVzaXZlbHkgcGlubmVkIHBvZCBDUFVzLCBwbHVzIHRoZSByZXNlcnZlZAojIHNldCB0aGF0IGhvdXNla2VlcGluZyAoT1ZTLCBzeXN0ZW1kIHNlcnZpY2VzLCBWTXMpIG1heSBhbHdheXMgdXNlLgojICYgYmluZHMgdGlnaHRlciB0aGFuICsgYW5kIC0sIGhlbmNlIHRoZSBwYXJlbnRoZXNlczoKIyAob25saW5lIC0ga3ViZWxldF9wb2RzICsga3ViZWxldF9yZXNlcnZlZCkgJiBhbGxfc2NoZWR1bGVkLgpzaGFyZWQgPSAiKG9ubGluZSAtIGt1YmVsZXRfcG9kcyArIGt1YmVsZXRfcmVzZXJ2ZWQpICYgYWxsX3NjaGVkdWxlZCIKCiMgUm9vdCBjZ3JvdXA6IGNwdXNldC5jcHVzLmVmZmVjdGl2ZSBpcyBldmVyeSBDUFUgc2NoZWR1bGFibGUgb3V0c2lkZQojIGNwdXNldCBwYXJ0aXRpb25zLiBDUFVzIGV4Y2x1c2l2ZWx5IGhlbGQgYnkgYSBwYXJ0aXRpb24gZGlzYXBwZWFyCiMgZnJvbSBpdCAoY3JpLW8ncyBjcHUtbG9hZC1iYWxhbmNpbmcuY3Jpby5pbzogZGlzYWJsZSB0dXJucyB0aGUKIyBjb250YWluZXIgY2dyb3VwIGludG8gYW4gaXNvbGF0ZWQgcGFydGl0aW9uKSwgYW5kIHRoZSBrZXJuZWwgd291bGQKIyBvbmx5IGNsYW1wIHRoZW0gYXdheSBmcm9tIHRoZXNlIHNsaWNlcyBhbnl3YXkuCltbY2dyb3VwXV0KbmFtZSA9ICJyb290IgpwYXRoID0gIi9zeXMvZnMvY2dyb3VwIgpyZWFkLmNwdXNfZWZmZWN0aXZlID0gImFsbF9zY2hlZHVsZWQiCgojIE9WUyBkYWVtb25zIChvdnMtdnN3aXRjaGQsIG92c2RiLXNlcnZlcikgcnVuIGluIC9vdnMuc2xpY2UuIFdyaXRpbmcgdGhlCiMgc2xpY2UncyBjcHVzZXQuY3B1cyByZXBsYWNlcyBPVk4tSydzIHBlci10aHJlYWQgc2NoZWRfc2V0YWZmaW5pdHkgbG9vcAojIG92ZXIgL3Byb2MvPHBpZD4vdGFzazogdGhlIGtlcm5lbCBlbmZvcmNlcyB0aGUgbWFzayBvbiBldmVyeSB0YXNrIGluIHRoZQojIHN1YnRyZWUgYXQgb25jZSwgaW5jbHVkaW5nIHRocmVhZHMgY3JlYXRlZCBsYXRlci4KIyBEUERLIG5vdGU6IFBNRCB0aHJlYWRzIHBpbiB0aGVtc2VsdmVzIHZpYSBwbWQtY3B1LW1hc2ssIHdoaWNoIHRoZSBrZXJuZWwKIyBBTkRzIHdpdGggdGhlIHNsaWNlIG1hc2sg4oCUIHNvIFBNRCBDUFVzIG11c3Qgc3RheSAqaW4qIHRoZSBtYXNrICh1bmxpa2UKIyBPVk4tSywgd2hpY2ggc3VidHJhY3RzIHRoZW0gZm9yIG92cy12c3dpdGNoZDsgd2l0aCBib3RoIGRhZW1vbnMgaW4gb25lCiMgc2xpY2UgdGhhdCB3b3VsZCBsZWF2ZSBQTURzIHdpdGggbm8gQ1BVcyBhdCBhbGwpLgpbW2Nncm91cF1dCm5hbWUgPSAib3ZzX3NsaWNlIgpwYXRoID0gIi9zeXMvZnMvY2dyb3VwL292cy5zbGljZSIKd3JpdGUuY3B1cyA9ICJzaGFyZWQiICAgICAgICAgICAgICAgICMgLT4gY3B1c2V0LmNwdXMKIyBOb2RlcyB3aXRob3V0IHRoZSBwZXJmb3JtYW5jZS1wcm9maWxlIE1hY2hpbmVDb25maWcgcnVuIE9WUyBpbgojIHN5c3RlbS5zbGljZSBhbmQgaGF2ZSBubyAvb3ZzLnNsaWNlIGF0IGFsbDsgb3B0aW9uYWwga2VlcHMgdGhlIG9uZQojIGNvbmZpZyB2YWxpZCBvbiBib3RoLgpvcHRpb25hbCA9IHRydWUKIyBDbGVhciBhbnkgcGVyLXRhc2sgYWZmaW5pdHkgdGhlIGRhZW1vbnMgY2FycnksIHNvIHRoZSBzbGljZSBtYXNrCiMgYWJvdmUgaXMgdGhlIG9ubHkgY29uc3RyYWludCBvbiB0aGVtIChPVk4tSydzIHBpbm5pbmcgdXNlZCB0byBzZXQKIyBpdCBwZXIgdGhyZWFkKS4KcmVzZXRfYWZmaW5pdHkgPSAiYWxsIgoKIyBzeXN0ZW1kIHNlcnZpY2VzOiBrdWJlbGV0LCBDUkktTywgc3NoZCwgLi4uIGFsbCBob3VzZWtlZXBpbmcuCiMga3ViZWxldC5zZXJ2aWNlIHdpdGggQWxsb3dlZENQVXM9IChOb2RlIFR1bmluZyBPcGVyYXRvcikga2VlcHMgb25seSB0aGUKIyBpbnRlcnNlY3Rpb24gd2l0aCB0aGUgc2hhcmVkIHBvb2wg4oCUIHRoZSByZXNlcnZlZCBzZXQsIHdoaWNoIGlzIHRoZQojIGludGVuZGVkIG91dGNvbWUuCltbY2dyb3VwXV0KbmFtZSA9ICJzeXN0ZW1fc2xpY2UiCnBhdGggPSAiL3N5cy9mcy9jZ3JvdXAvc3lzdGVtLnNsaWNlIgp3cml0ZS5jcHVzID0gInNoYXJlZCIgICAgICAgICAgICAgICAgIyAtPiBjcHVzZXQuY3B1cwojIHR1bmVkIHBpbnMgZXZlcnkgZGFlbW9uIHRvIHRoZSByZXNlcnZlZCBDUFVzIGF0IGJvb3QgKGZvcmstaW5oZXJpdGVkCiMgZnJvbSBwaWQgMSksIHdoaWNoIG5vIGNncm91cCBtYXNrIGNhbiB3aWRlbjsgdGhlIHJlc2V0IGNsZWFycyB0aGF0CiMgb24gZXZlcnkgbWFzayBjaGFuZ2UsIHNvIGhvdXNla2VlcGluZyBmb2xsb3dzIHRoZSBzaGFyZWQgcG9vbC4KcmVzZXRfYWZmaW5pdHkgPSAiYWxsIgoKIyBtYWNoaW5lZCAvIGxpYnZpcnQgLyBwb2RtYW4tc3R5bGUgd29ya2xvYWRzIGFuZCBzdGFuZGFsb25lIENSSS1PIHNjb3Blcy4KIyBQb2QgY2dyb3VwcyAoa3ViZXBvZHMuc2xpY2UpIGFyZSBzaWJsaW5ncywgbmV2ZXIgY2hpbGRyZW4sIHNvIGV4Y2x1c2l2ZQojIHBvZCBDUFVzIGFyZSBub3QgYWZmZWN0ZWQuCltbY2dyb3VwXV0KbmFtZSA9ICJtYWNoaW5lX3NsaWNlIgpwYXRoID0gIi9zeXMvZnMvY2dyb3VwL21hY2hpbmUuc2xpY2UiCndyaXRlLmNwdXMgPSAic2hhcmVkIiAgICAgICAgICAgICAgICAjIC0+IGNwdXNldC5jcHVzCnJlc2V0X2FmZmluaXR5ID0gImFsbCIKCiMgc3lzdGVtZCBpdHNlbGYgKHBpZCAxLCBhbG9uZSBpbiBpbml0LnNjb3BlKS4gdHVuZWQgcGlucyBpdCB0byB0aGUKIyByZXNlcnZlZCBDUFVzIGF0IGJvb3QgYW5kIGV2ZXJ5IHNlcnZpY2UgZm9yayBpbmhlcml0cyB0aGF0IG1hc2ssIHNvCiMgZGFlbW9ucyBzdGFydGVkIGxhdGVyIGFyZSBib3JuIG5hcnJvdzsgcmVzZXR0aW5nIHBpZCAxIG1ha2VzIHRoZW0KIyBib3JuIHdpZGUuIFRoZSBjcHVzZXQgd3JpdGUgdGhlbiBrZWVwcyBzeXN0ZW1kIGl0c2VsZiBvZmYgZGVkaWNhdGVkCiMgcG9kIENQVXMuCltbY2dyb3VwXV0KbmFtZSA9ICJpbml0X3Njb3BlIgpwYXRoID0gIi9zeXMvZnMvY2dyb3VwL2luaXQuc2NvcGUiCndyaXRlLmNwdXMgPSAic2hhcmVkIiAgICAgICAgICAgICAgICAjIC0+IGNwdXNldC5jcHVzCnJlc2V0X2FmZmluaXR5ID0gImFsbCIK
+          verification: {}
+        group: {}
+        mode: 420
+        path: /etc/cpubalance.d/cpubalance-ocp-fully-dynamic.toml
+        user: {}
+      - contents:
+          source: data:text/plain;charset=utf-8;base64,QkU9Ii1iIHNjaGVkX2RlYnVnIgo=
+          verification: {}
+        group: {}
+        mode: 420
+        path: /etc/sysconfig/stalld-backend
+        user: {}
+      - contents:
+          source: data:text/plain;charset=utf-8;base64,W1NlcnZpY2VdCkVudmlyb25tZW50RmlsZT0vZXRjL3N5c2NvbmZpZy9zdGFsbGQtYmFja2VuZAo=
+          verification: {}
+        group: {}
+        mode: 420
+        path: /etc/systemd/system/stalld.service.d/stalld-backend.conf
+        user: {}
+    systemd:
+      units:
+      - contents: |
+          [Unit]
+          Description=Hugepages-1048576kB allocation on the node 0
+          Before=kubelet.service
+
+          [Service]
+          Environment=HUGEPAGES_COUNT=1
+          Environment=HUGEPAGES_SIZE=1048576
+          Environment=NUMA_NODE=0
+          Type=oneshot
+          RemainAfterExit=true
+          ExecStart=/usr/local/bin/hugepages-allocation.sh
+
+          [Install]
+          WantedBy=multi-user.target
+        enabled: true
+        name: hugepages-allocation-1048576kB-NUMA0.service
+      - contents: |
+          [Unit]
+          Description=Move services to reserved cpuset
+          Before=kubelet.service
+          After=crio.service
+
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/local/bin/cpuset-configure.sh
+
+          [Install]
+          WantedBy=multi-user.target crio.service
+        enabled: true
+        name: cpuset-configure.service
+      - contents: |
+          [Unit]
+          Description=Set cpus offline: 2,3
+          Before=kubelet.service
+
+          [Service]
+          Environment=OFFLINE_CPUS=2,3
+          Type=oneshot
+          RemainAfterExit=true
+          ExecStart=/usr/local/bin/set-cpus-offline.sh
+
+          [Install]
+          WantedBy=multi-user.target
+        enabled: true
+        name: set-cpus-offline.service
+      - contents: |
+          [Unit]
+          Description=Clear the IRQBalance Banned CPU mask early in the boot
+          Before=kubelet.service
+          Before=irqbalance.service
+
+          [Service]
+          Type=oneshot
+          RemainAfterExit=true
+          ExecStart=/usr/local/bin/clear-irqbalance-banned-cpus.sh
+
+          [Install]
+          WantedBy=multi-user.target
+        enabled: true
+        name: clear-irqbalance-banned-cpus.service
+      - contents: |
+          [Unit]
+          Description=TuneD service from NTO image
+          After=firstboot-osupdate.target systemd-sysctl.service network.target polkit.service
+          # Requires is necessary to start this unit before kubelet-dependencies.target
+          Requires=kubelet-dependencies.target
+          Before=kubelet-dependencies.target
+          ConditionPathExists=/var/lib/ocp-tuned/image.env
+
+          [Service]
+          # https://www.redhat.com/sysadmin/podman-shareable-systemd-services
+          # and also "podman systemd generate" uses "forking".  However, this
+          # is strongly discouraged by "man systemd.service" and results in
+          # failed dependency for the kubelet service.
+          Type=oneshot
+          Restart=on-failure
+          # Time to wait between restart attempts.
+          RestartSec=5s
+          ExecReload=/bin/pkill --signal HUP --pidfile /run/tuned/tuned.pid
+          ExecStartPre=/bin/bash -c " \
+            mkdir -p /run/tuned "
+          ExecStart=-/usr/bin/podman run \
+              --rm \
+              --name openshift-tuned \
+              --privileged \
+              --authfile /var/lib/kubelet/config.json \
+              --net=host \
+              --pid=host \
+              --security-opt label=disable \
+              --log-driver=none \
+              --volume /var/lib/kubelet:/var/lib/kubelet:rslave,ro \
+              --volume /var/lib/ocp-tuned:/host/var/lib/ocp-tuned:rslave \
+              --volume /var/lib/tuned:/host/var/lib/tuned:rslave \
+              --volume /etc/modprobe.d:/etc/modprobe.d:rslave \
+              --volume /etc/sysconfig:/etc/sysconfig:rslave \
+              --volume /etc/sysctl.d:/etc/sysctl.d:rslave,ro \
+              --volume /etc/sysctl.conf:/etc/sysctl.conf:rslave,ro \
+              --volume /etc/systemd:/etc/systemd:rslave \
+              --volume /run/tuned:/run/tuned:rslave \
+              --volume /run/systemd:/run/systemd:rslave \
+              --volume /sys:/sys:rslave \
+              --entrypoint '["/usr/bin/cluster-node-tuning-operator","ocp-tuned","--in-cluster=false","--one-shot=true","-v=1"]' \
+              $NTO_IMAGE
+          ExecStart=/usr/bin/true
+          Environment=PODMAN_SYSTEMD_UNIT=%n
+          EnvironmentFile=/etc/mco/proxy.env
+          EnvironmentFile=-/var/lib/ocp-tuned/image.env
+          ExecStop=/usr/bin/podman stop -t 20 --ignore openshift-tuned
+          ExecStopPost=/usr/bin/podman rm -f --ignore openshift-tuned
+
+          [Install]
+          # RequiredBy causes kubelet to depend on this service.
+          RequiredBy=kubelet-dependencies.target
+        dropins:
+        - contents: |
+            [Service]
+            # On a TuneD rerun, SIGHUP makes cpubalance reapply even an unchanged mask.
+            # The first boot needs no reload: cpubalance starts after this unit. Do not
+            # start an inactive daemon or wait for a unit ordered after this one.
+            ExecStartPost=-/usr/bin/systemctl --no-block try-reload-or-restart cpubalance.service
+          name: 01-reload-cpubalance.conf
+        enabled: true
+        name: ocp-tuned-one-shot.service
+      - contents: |
+          [Unit]
+          Description=CPU affinity balancing daemon
+          # The RPM unit is ordered before network.target. Override it rather than
+          # adding a dependency cycle with early TuneD, which runs after network.target.
+          After=system.slice machine.slice ocp-tuned-one-shot.service
+          Before=kubelet.service
+          StartLimitIntervalSec=10s
+          StartLimitBurst=5
+
+          [Service]
+          Type=simple
+          ExecStart=/usr/bin/cpubalance
+          ExecReload=/bin/kill -HUP $MAINPID
+          Restart=always
+          RestartSec=1s
+          TimeoutStopSec=45s
+          # Make the cpuset controller available on the top-level cgroups it manages.
+          Delegate=cpuset
+
+          [Install]
+          WantedBy=multi-user.target
+        enabled: true
+        name: cpubalance.service
+  extensions: null
+  fips: false
+  kernelArguments: null
+  kernelType: realtime
+  osImageURL: ""

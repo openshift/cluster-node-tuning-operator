@@ -1,7 +1,6 @@
 package __performance_kubelet_node_test
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"path/filepath"
@@ -21,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	performancev2 "github.com/openshift/cluster-node-tuning-operator/pkg/apis/performanceprofile/v2"
+	profilecomponent "github.com/openshift/cluster-node-tuning-operator/pkg/performanceprofile/controller/performanceprofile/components/profile"
 	testutils "github.com/openshift/cluster-node-tuning-operator/test/e2e/performanceprofile/functests/utils"
 	"github.com/openshift/cluster-node-tuning-operator/test/e2e/performanceprofile/functests/utils/baseload"
 	"github.com/openshift/cluster-node-tuning-operator/test/e2e/performanceprofile/functests/utils/cgroup"
@@ -42,14 +42,15 @@ const (
 	cpuSetIsolated  = "isolated"
 	cpuSetShared    = "shared"
 	cpuSetOfflined  = "offlined"
-	cpuSetGUPod     = "guPod"
+	cgroupRoot      = "/rootfs/sys/fs/cgroup"
 	cpuSetOvsDpdk   = "ovsDpdk"
 )
 
 var _ = Describe("[performance] Cgroups and affinity", Ordered, Label(string(label.OVSPinning)), func() {
 	const (
-		activation_file string = "/rootfs/var/lib/ovn-ic/etc/enable_dynamic_cpu_affinity"
-		cgroupRoot      string = "/rootfs/sys/fs/cgroup"
+		activationFile       = "/rootfs/var/lib/ovn-ic/etc/enable_dynamic_cpu_affinity"
+		cpubalanceConfigFile = "/rootfs/etc/cpubalance.d/cpubalance-ocp-fully-dynamic.toml"
+		cpubalanceService    = "cpubalance.service"
 	)
 	var (
 		reservedCPUSet                cpuset.CPUSet
@@ -63,17 +64,20 @@ var _ = Describe("[performance] Cgroups and affinity", Ordered, Label(string(lab
 		ovsSystemdServices            []string
 		isCgroupV2                    bool
 		isWorkloadPartitioningEnabled bool
+		cpuBalanceEnabled             bool
 	)
 
 	BeforeAll(func() {
 		if discovery.Enabled() && testutils.ProfileNotFound {
 			Skip("Discovery mode enabled, performance profile not found")
 		}
-		workerRTNodes, err := nodes.GetByLabels(testutils.NodeSelectorLabels)
+		var err error
+		workerRTNodes, err = nodes.GetByLabels(testutils.NodeSelectorLabels)
 		Expect(err).ToNot(HaveOccurred())
 
 		workerRTNodes, err = nodes.MatchingOptionalSelector(workerRTNodes)
-		Expect(err).ToNot(HaveOccurred(), fmt.Sprintf("error looking for the optional selector: %v", err))
+		Expect(err).NotTo(HaveOccurred(), "filter nodes by the optional selector")
+		Expect(workerRTNodes).NotTo(BeEmpty(), "no nodes match the test selector")
 		workerRTNode = &workerRTNodes[0]
 
 		if _, ok := workerRTNode.Labels["node-role.kubernetes.io/control-plane"]; ok {
@@ -87,8 +91,15 @@ var _ = Describe("[performance] Cgroups and affinity", Ordered, Label(string(lab
 		profile, err = profiles.GetByNodeLabels(testutils.NodeSelectorLabels)
 		Expect(err).ToNot(HaveOccurred())
 
+		Expect(profile).NotTo(BeNil())
+		cpuBalanceEnabled = profilecomponent.IsCPUBalanceEnabled(profile)
+
 		isCgroupV2, err = cgroup.IsVersion2(ctx, testclient.DataPlaneClient)
 		Expect(err).ToNot(HaveOccurred())
+
+		if cpuBalanceEnabled {
+			Expect(isCgroupV2).To(BeTrue(), "cpubalance requires cgroup v2")
+		}
 
 		ovsSystemdServices = ovsSystemdServicesOnOvsSlice(ctx, workerRTNode)
 
@@ -107,15 +118,63 @@ var _ = Describe("[performance] Cgroups and affinity", Ordered, Label(string(lab
 		}
 	})
 
+	assertActivationFile := func(node *corev1.Node) {
+		GinkgoHelper()
+		Eventually(func(g Gomega) {
+			// Both states return output successfully. A transport error must not
+			// be mistaken for a missing file.
+			out, err := nodes.ExecCommand(ctx, node, []string{"sh", "-c", `if [ -e "$1" ] || [ -L "$1" ]; then echo present; else echo absent; fi`, "sh", activationFile})
+			g.Expect(err).NotTo(HaveOccurred())
+			want := "present"
+			if cpuBalanceEnabled {
+				want = "absent"
+			}
+			g.Expect(strings.TrimSpace(string(out))).To(Equal(want))
+		}, 2*time.Minute, 5*time.Second).Should(Succeed(), "OVN-K activation file on %s", node.Name)
+	}
+
+	assertCPUBalanceService := func(node *corev1.Node) {
+		GinkgoHelper()
+		Eventually(func(g Gomega) {
+			for property, want := range map[string]string{"LoadState": "loaded", "ActiveState": "active", "UnitFileState": "enabled"} {
+				value, err := systemd.ShowPropertyValue(ctx, cpubalanceService, property, node)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(strings.TrimSpace(value)).To(Equal(want), "%s on %s", property, node.Name)
+			}
+		}, 2*time.Minute, 5*time.Second).Should(Succeed(), "cpubalance requires the RPM on %s", node.Name)
+	}
+
+	waitForOVSAffinity := func(node *corev1.Node, services []string, allocated, released cpuset.CPUSet) {
+		GinkgoHelper()
+		Eventually(func(g Gomega) {
+			want := expectedOvsAffinity(reservedCPUSet, isolatedCPUSet, allocated)
+			if cpuBalanceEnabled {
+				var err error
+				want, err = expectedCPUBalanceAffinity(ctx, node, reservedCPUSet.Union(ovsDpdkCPUSet))
+				g.Expect(err).NotTo(HaveOccurred())
+				configured, err := readNodeCPUSet(ctx, node, filepath.Join(cgroupRoot, "ovs.slice", "cpuset.cpus"))
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(configured).To(Equal(want))
+			}
+			g.Expect(want.IsEmpty()).To(BeFalse(), "expected a non-empty OVS CPU mask")
+			g.Expect(want.Intersection(allocated).IsEmpty()).To(BeTrue(), "waiting for allocation of CPUs %s; pool is %s", allocated, want)
+			g.Expect(released.IsSubsetOf(want)).To(BeTrue(), "waiting for CPUs %s to return to %s", released, want)
+			pids, err := ovsPids(ctx, services, node)
+			g.Expect(err).NotTo(HaveOccurred())
+			affinities, err := getCPUMaskForPids(ctx, pids, node)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(affinities).NotTo(BeEmpty())
+			for pid, mask := range affinities {
+				g.Expect(mask).To(Equal(want), "OVS process %s on %s", pid, node.Name)
+			}
+		}, 3*time.Minute, 5*time.Second).Should(Succeed())
+	}
+
 	Describe("[rfe_id: 64006][Dynamic OVS Pinning]", Ordered, Label(string(label.Tier0)), func() {
 		Context("[Performance Profile applied]", func() {
-			It("[test_id:64097] Activation file is created", func() {
-				cmd := []string{"ls", activation_file}
-				for _, node := range workerRTNodes {
-					output, err := nodes.ExecCommand(context.TODO(), &node, cmd)
-					Expect(err).ToNot(HaveOccurred(), "file %s doesn't exist ", activation_file)
-					out := testutils.ToString(output)
-					Expect(out).To(Equal(activation_file))
+			It("[test_id:64097] Activation file presence matches the CPU balancing mechanism", func() {
+				for i := range workerRTNodes {
+					assertActivationFile(&workerRTNodes[i])
 				}
 			})
 
@@ -124,6 +183,7 @@ var _ = Describe("[performance] Cgroups and affinity", Ordered, Label(string(lab
 				Expect(err).ToNot(HaveOccurred())
 				containerIds, err := ovnPodContainers(&ovnKubenodepod)
 				Expect(err).ToNot(HaveOccurred())
+				Expect(containerIds).NotTo(BeEmpty())
 				for _, ctn := range containerIds {
 					var containerCgroupPath string
 					pid, err := nodes.ContainerPid(ctx, workerRTNode, ctn)
@@ -161,28 +221,31 @@ var _ = Describe("[performance] Cgroups and affinity", Ordered, Label(string(lab
 		})
 
 		Context("[Node Reboot]", Label(string(label.Tier1)), func() {
-			It("[test_id:64099] Activation file doesn't get deleted", func() {
-				By(fmt.Sprintf("Rebooting the worker node %q", workerRTNode.Name))
-				bootID, err := nodes.GetBootID(workerRTNode.Name)
-				Expect(err).ToNot(HaveOccurred(), "unable to read bootID before reboot")
-				// A valid baseline is required: if bootID were empty, any later
-				// populated bootID would satisfy WaitForRebootedOrFail without
-				// proving a reboot actually happened.
-				Expect(bootID).ToNot(BeEmpty(), "bootID should not be empty before reboot")
-				// "systemctl reboot" tears the node down mid-command, so the exec
-				// returns no usable output or error; the reboot is confirmed below
-				// via a bootID change rather than from this command's result.
-				_, _ = nodes.ExecCommand(ctx, workerRTNode, []string{"sh", "-c", "chroot /rootfs systemctl reboot"})
-				// RT-kernel nodes with hugepages can take well over 10 minutes to
-				// boot in CI, so allow a generous timeout to avoid a boundary flake.
-				nodes.WaitForRebootedOrFail("Reboot", workerRTNode.Name, bootID, 20*time.Minute, 30*time.Second)
+			It("[test_id:64099] Activation file state doesn't change", func() {
+				rebootAffinityNode(ctx, workerRTNode)
 
-				By("Checking Activation file")
-				cmd := []string{"ls", activation_file}
-				output, err := nodes.ExecCommand(context.TODO(), workerRTNode, cmd)
-				Expect(err).ToNot(HaveOccurred(), "file %s doesn't exist", activation_file)
-				out := testutils.ToString(output)
-				Expect(out).To(Equal(activation_file))
+				assertActivationFile(workerRTNode)
+				if cpuBalanceEnabled {
+					assertCPUBalanceService(workerRTNode)
+				}
+			})
+		})
+
+		Context("[cpubalance node configuration]", Label(string(label.Tier0)), func() {
+			BeforeEach(func() {
+				if !cpuBalanceEnabled {
+					Skip("The profile does not enable cpubalance; OVN-K dynamic OVS pinning is in effect")
+				}
+			})
+
+			It("cpubalance configuration is deployed and the service is enabled and active", func() {
+				for i := range workerRTNodes {
+					node := &workerRTNodes[i]
+					out, err := nodes.ExecCommand(ctx, node, []string{"cat", cpubalanceConfigFile})
+					Expect(err).NotTo(HaveOccurred(), "read cpubalance configuration on %s", node.Name)
+					Expect(string(out)).To(ContainSubstring(`shared = "(online - kubelet_pods + kubelet_reserved) & all_scheduled"`))
+					assertCPUBalanceService(node)
+				}
 			})
 		})
 	})
@@ -193,13 +256,14 @@ var _ = Describe("[performance] Cgroups and affinity", Ordered, Label(string(lab
 		BeforeAll(func() {
 			pids, err := ovsPids(ctx, ovsSystemdServices, workerRTNode)
 			Expect(err).ToNot(HaveOccurred(), "unable to fetch pid of ovs services")
+			Expect(pids).NotTo(BeEmpty())
 			cmd := []string{"cat", fmt.Sprintf("/rootfs/proc/%s/cgroup", pids[0])}
 			out, err := nodes.ExecCommand(context.TODO(), workerRTNode, cmd)
 			Expect(err).ToNot(HaveOccurred())
 			ovsSliceCgroup, err = cgroup.PidParser(out)
 			Expect(err).ToNot(HaveOccurred())
-			cgroupSlices := strings.Split(ovsSliceCgroup, "/")
-			parentCgroup := strings.Join(cgroupSlices[:len(cgroupSlices)-1], "/")
+			parentCgroup := filepath.Dir(ovsSliceCgroup)
+			Expect(parentCgroup).To(Equal("/ovs.slice"))
 			if isCgroupV2 {
 				cgroupProcs = fmt.Sprintf("/rootfs/sys/fs/cgroup/%s/cgroup.procs", ovsSliceCgroup)
 				cgroupCpusetCpus = fmt.Sprintf("/rootfs/sys/fs/cgroup/%s/cpuset.cpus.effective", parentCgroup)
@@ -244,17 +308,18 @@ var _ = Describe("[performance] Cgroups and affinity", Ordered, Label(string(lab
 			Expect(err).ToNot(HaveOccurred())
 			Expect(result).To(Not(BeEmpty()))
 
-			ovsCPUSetRaw, err := chkOvsCgrpCpuset(workerRTNode)
-			Expect(err).ToNot(HaveOccurred())
-			ovsCPUSet, err := cpuset.Parse(ovsCPUSetRaw)
-			Expect(err).ToNot(HaveOccurred())
-			onlineCPUSet, err := nodes.GetOnlineCPUsSet(context.TODO(), workerRTNode)
-			Expect(err).ToNot(HaveOccurred())
-			expectedCPUSet := onlineCPUSet
-			if ovsDpdkCPUSet.Size() > 0 {
-				expectedCPUSet = onlineCPUSet.Difference(ovsDpdkCPUSet)
+			if cpuBalanceEnabled {
+				waitForOVSAffinity(workerRTNode, ovsSystemdServices, cpuset.New(), cpuset.New())
+				return
 			}
-			Expect(ovsCPUSet).To(Equal(expectedCPUSet))
+
+			ovsCPUSetRaw, err := chkOvsCgrpCpuset(workerRTNode)
+			Expect(err).NotTo(HaveOccurred())
+			ovsCPUSet, err := cpuset.Parse(ovsCPUSetRaw)
+			Expect(err).NotTo(HaveOccurred())
+			onlineCPUSet, err := nodes.GetOnlineCPUsSet(ctx, workerRTNode)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(ovsCPUSet).To(Equal(onlineCPUSet.Difference(ovsDpdkCPUSet)))
 
 			if isCgroupV2 {
 				Skip("CPU load balance can be checked only functionally on cgroupv2")
@@ -267,134 +332,68 @@ var _ = Describe("[performance] Cgroups and affinity", Ordered, Label(string(lab
 
 	Describe("Affinity", func() {
 		var ctx context.Context = context.TODO()
-		Context("ovn-kubenode Pods affinity ", Label(string(label.Tier2)), func() {
-			It("[test_id:64100] matches with ovs process affinity", func() {
-				By("Collecting OVN container and OVS process affinities")
-				ovnAffinity := getOvnContainerAffinity(ctx, workerRTNode)
-				ovsAffinities := getOvsAffinities(ctx, ovsSystemdServices, workerRTNode)
-
-				By("Verifying OVS affinity matches expected")
-				verifyOvsMatchesExpected(ovnAffinity, ovsAffinities,
-					isWorkloadPartitioningEnabled, map[string]cpuset.CPUSet{
-						cpuSetReserved: reservedCPUSet,
-						cpuSetIsolated: isolatedCPUSet,
-						cpuSetGUPod:    cpuset.New(),
-					})
+		Context("OVS process affinity", Label(string(label.Tier2)), func() {
+			It("[test_id:64100] matches the expected CPU pool", func() {
+				waitForOVSAffinity(workerRTNode, ovsSystemdServices, cpuset.New(), cpuset.New())
+				if !cpuBalanceEnabled {
+					want := reservedCPUSet.Union(isolatedCPUSet)
+					if isWorkloadPartitioningEnabled {
+						want = reservedCPUSet
+					}
+					Expect(getOvnContainerAffinity(ctx, workerRTNode)).To(Equal(want))
+				}
 			})
 
-			It("[test_id:64101] Creating gu pods modifies affinity of ovs", func() {
-				By("Creating a guaranteed pod on the worker node")
-				testpod := createGuPod(ctx, workerRTNode)
-
-				By("Collecting OVN container and OVS process affinities")
-				ovnAffinity := getOvnContainerAffinity(ctx, workerRTNode)
-				ovsAffinities := getOvsAffinities(ctx, ovsSystemdServices, workerRTNode)
-
-				By("Verifying OVS affinity excludes guaranteed pod CPUs")
-				guPodCPUs := getGuPodCPUs(ctx, testpod)
-				verifyOvsMatchesExpected(ovnAffinity, ovsAffinities,
-					isWorkloadPartitioningEnabled, map[string]cpuset.CPUSet{
-						cpuSetReserved: reservedCPUSet,
-						cpuSetIsolated: isolatedCPUSet,
-						cpuSetGUPod:    guPodCPUs,
-					})
-
-				Expect(pods.DeleteAndSync(ctx, testclient.DataPlaneClient, testpod)).To(Succeed())
+			It("[test_id:64101] Creating a Guaranteed pod modifies OVS affinity", func() {
+				pod := createGuPod(ctx, workerRTNode)
+				waitForOVSAffinity(workerRTNode, ovsSystemdServices, getGuPodCPUs(ctx, pod), cpuset.New())
 			})
 
-			It("[test_id:64102] Create and remove gu pods to verify affinity of ovs are changed appropriately", func() {
+			It("[test_id:64102] OVS affinity follows Guaranteed pod creation and removal", func() {
 				checkCpuCount(ctx, workerRTNode)
+				first := createGuPod(ctx, workerRTNode)
+				second := createGuPod(ctx, workerRTNode)
+				firstCPUs, secondCPUs := getGuPodCPUs(ctx, first), getGuPodCPUs(ctx, second)
 
-				By("Creating two guaranteed pods on the worker node")
-				testpod1 := createGuPod(ctx, workerRTNode)
-				testpod2 := createGuPod(ctx, workerRTNode)
+				By("Waiting for OVS affinity to exclude both pods' CPUs")
+				waitForOVSAffinity(workerRTNode, ovsSystemdServices, firstCPUs.Union(secondCPUs), cpuset.New())
 
-				By("Collecting affinities with both GU pods running")
-				ovnAffinity := getOvnContainerAffinity(ctx, workerRTNode)
-				ovsAffinities := getOvsAffinities(ctx, ovsSystemdServices, workerRTNode)
+				By("Deleting the first pod and waiting for its CPUs to return to OVS")
+				Expect(pods.DeleteAndSync(ctx, testclient.DataPlaneClient, first)).To(Succeed())
+				waitForOVSAffinity(workerRTNode, ovsSystemdServices, secondCPUs, firstCPUs)
 
-				By("Verifying OVS affinity excludes both GU pods' CPUs")
-				bothGUPodCPUs := getGuPodCPUs(ctx, testpod1).Union(getGuPodCPUs(ctx, testpod2))
-				verifyOvsMatchesExpected(ovnAffinity, ovsAffinities,
-					isWorkloadPartitioningEnabled, map[string]cpuset.CPUSet{
-						cpuSetReserved: reservedCPUSet,
-						cpuSetIsolated: isolatedCPUSet,
-						cpuSetGUPod:    bothGUPodCPUs,
-					})
-
-				By("Deleting first GU pod and verifying OVS affinity adjusts")
-				Expect(pods.DeleteAndSync(ctx, testclient.DataPlaneClient, testpod1)).To(Succeed())
-				ovnAffinityAfterDelete := getOvnContainerAffinity(ctx, workerRTNode)
-				ovsAffinities = getOvsAffinities(ctx, ovsSystemdServices, workerRTNode)
-				verifyOvsMatchesExpected(ovnAffinityAfterDelete, ovsAffinities,
-					isWorkloadPartitioningEnabled, map[string]cpuset.CPUSet{
-						cpuSetReserved: reservedCPUSet,
-						cpuSetIsolated: isolatedCPUSet,
-						cpuSetGUPod:    getGuPodCPUs(ctx, testpod2),
-					})
-
-				By("Cleaning up second GU pod")
-				Expect(pods.DeleteAndSync(ctx, testclient.DataPlaneClient, testpod2)).To(Succeed())
+				By("Deleting the remaining pod and waiting for its CPUs to return to OVS")
+				Expect(pods.DeleteAndSync(ctx, testclient.DataPlaneClient, second)).To(Succeed())
+				waitForOVSAffinity(workerRTNode, ovsSystemdServices, cpuset.New(), firstCPUs.Union(secondCPUs))
 			})
 
-			It("[test_id:64103] ovs process affinity still excludes guaranteed pods after reboot", func() {
+			It("[test_id:64103] OVS affinity still excludes Guaranteed pod CPUs after reboot", func() {
 				checkCpuCount(ctx, workerRTNode)
-
-				By("Creating a deployment with guaranteed pods on the worker node")
 				dp := newDeployment()
 				dp.Spec.Template.Spec.NodeSelector = map[string]string{"kubernetes.io/hostname": workerRTNode.Name}
-				Expect(testclient.DataPlaneClient.Create(ctx, dp)).To(Succeed(), "Unable to create Deployment")
+				Expect(testclient.DataPlaneClient.Create(ctx, dp)).To(Succeed())
+				DeferCleanup(func(ctx SpecContext) error {
+					return client.IgnoreNotFound(testclient.DataPlaneClient.Delete(ctx, dp))
+				})
 
-				defer func() {
-					testlog.Infof("Deleting Deployment %s from Namespace %s", dp.Name, dp.Namespace)
-					Expect(testclient.DataPlaneClient.Delete(ctx, dp)).To(Succeed())
-					baselineCpus := reservedCPUSet.Union(isolatedCPUSet)
-					Eventually(func() bool {
-						affinities := getOvsAffinities(ctx, ovsSystemdServices, workerRTNode)
-						for pid, mask := range affinities {
-							if !mask.Equals(baselineCpus) {
-								testlog.Warningf("OVS pid %s mask is %s instead of %s", pid, mask, baselineCpus)
-								return false
-							}
-						}
-						return true
-					}, 5*time.Minute, 10*time.Second).Should(BeTrue())
-				}()
-
-				dpListOpts := &client.ListOptions{
+				listOpts := &client.ListOptions{
 					Namespace:     dp.Namespace,
 					FieldSelector: fields.SelectorFromSet(fields.Set{"spec.nodeName": workerRTNode.Name}),
-					LabelSelector: labels.SelectorFromSet(labels.Set{"type": "telco"}),
+					LabelSelector: labels.SelectorFromSet(dp.Spec.Selector.MatchLabels),
+				}
+				checkDeployment := func() {
+					podList := waitForDeploymentReady(ctx, dp, listOpts, 2)
+					waitForOVSAffinity(workerRTNode, ovsSystemdServices, guaranteedPodCPUs(ctx, podList), cpuset.New())
 				}
 
-				collectAndVerify := func(phase string) {
-					ovnAffinity := getOvnContainerAffinity(ctx, workerRTNode)
-					ovsAffinities := getOvsAffinities(ctx, ovsSystemdServices, workerRTNode)
-					guPodCPUs := collectGuCPUsFromPodList(ctx, dpListOpts)
-					testlog.Infof("Phase %s: GU CPUs = %s", phase, guPodCPUs)
-					verifyOvsMatchesExpected(ovnAffinity, ovsAffinities,
-						isWorkloadPartitioningEnabled, map[string]cpuset.CPUSet{
-							cpuSetReserved: reservedCPUSet,
-							cpuSetIsolated: isolatedCPUSet,
-							cpuSetGUPod:    guPodCPUs,
-						})
+				By("Verifying affinity before reboot")
+				checkDeployment()
+				rebootAffinityNode(ctx, workerRTNode)
+				if cpuBalanceEnabled {
+					assertCPUBalanceService(workerRTNode)
 				}
-
-				waitForDeploymentReady(ctx, dp, dpListOpts, 2)
-
-				By("Verifying affinities before reboot")
-				collectAndVerify("before-reboot")
-
-				By(fmt.Sprintf("Rebooting the worker node %q", workerRTNode.Name))
-				_, _ = nodes.ExecCommand(ctx, workerRTNode, []string{"sh", "-c", "chroot /rootfs systemctl reboot"})
-				nodes.WaitForNotReadyOrFail("Reboot", workerRTNode.Name, 10*time.Minute, 30*time.Second)
-				nodes.WaitForReadyOrFail("Reboot", workerRTNode.Name, 10*time.Minute, 30*time.Second)
-
-				By("Waiting for deployment pods to be ready after reboot")
-				waitForDeploymentReady(ctx, dp, dpListOpts, 2)
-
-				By("Verifying affinities after reboot")
-				collectAndVerify("after-reboot")
+				By("Verifying affinity after reboot")
+				checkDeployment()
 			})
 
 			// In this test setup ROLE_WORKER_CNF can target control-plane nodes
@@ -408,149 +407,52 @@ var _ = Describe("[performance] Cgroups and affinity", Ordered, Label(string(lab
 					Skip("Control plane nodes are not schedulable")
 				}
 
-				By("Finding a control plane node with OVS dynamic pinning")
-				var cpNode *corev1.Node
-
-				if _, ok := workerRTNode.Labels["node-role.kubernetes.io/control-plane"]; ok {
-					cpNode = workerRTNode
-				} else {
-					cpNodes, err := nodes.GetByLabels(map[string]string{"node-role.kubernetes.io/control-plane": ""})
-					Expect(err).ToNot(HaveOccurred())
-					for i := range cpNodes {
-						cmd := []string{"ls", activation_file}
-						_, err := nodes.ExecCommand(ctx, &cpNodes[i], cmd)
-						if err == nil {
-							cpNode = &cpNodes[i]
-							break
-						}
-					}
+				if _, controlPlane := workerRTNode.Labels["node-role.kubernetes.io/control-plane"]; !controlPlane {
+					Skip("The test profile does not target a control-plane node")
 				}
 
-				if cpNode == nil {
-					Skip("No control plane node with OVS dynamic pinning found")
-				}
-				testlog.Infof("Using control plane node: %s", cpNode.Name)
-
-				cpOvsServices := ovsSystemdServicesOnOvsSlice(ctx, cpNode)
-				baselineCPUs := reservedCPUSet.Union(isolatedCPUSet)
-
-				By("Verify OVS affinity before reboot matches profile reserved+isolated")
-				ovsBeforeReboot := getOvsAffinities(ctx, cpOvsServices, cpNode)
-				Expect(ovsBeforeReboot).ToNot(BeEmpty(), "Expected non-empty OVS affinities on control-plane node before reboot")
-				verifyOvsAffinity(ovsBeforeReboot, baselineCPUs)
-
-				By(fmt.Sprintf("Rebooting the control plane node %q", cpNode.Name))
-				_, _ = nodes.ExecCommand(ctx, cpNode, []string{"sh", "-c", "chroot /rootfs systemctl reboot"})
-				nodes.WaitForNotReadyOrFail("Reboot", cpNode.Name, 10*time.Minute, 30*time.Second)
-				nodes.WaitForReadyOrFail("Reboot", cpNode.Name, 10*time.Minute, 30*time.Second)
-
-				By("Waiting for OVN pod to be ready on the control plane node")
-				Eventually(func() error {
-					_, err := ovnCnfNodePod(ctx, cpNode)
-					return err
-				}, 5*time.Minute, 10*time.Second).Should(Succeed(),
-					"OVN pod did not become ready on control plane node after reboot")
-
-				By("Verify OVS affinity after reboot matches profile reserved+isolated")
-				ovsAfterReboot := getOvsAffinities(ctx, cpOvsServices, cpNode)
-				Expect(ovsAfterReboot).ToNot(BeEmpty(), "Expected non-empty OVS affinities on control-plane node after reboot")
-				verifyOvsAffinity(ovsAfterReboot, baselineCPUs)
+				waitForOVSAffinity(workerRTNode, ovsSystemdServices, cpuset.New(), cpuset.New())
+				rebootAffinityNode(ctx, workerRTNode)
+				waitForOVSAffinity(workerRTNode, ovsSystemdServices, cpuset.New(), cpuset.New())
 			})
 
 			// Automates OCPBUGS-35347: ovs-vswitchd is using isolated cpu pool instead of reserved pool
 			It("[test_id:75257] verify ovs-switchd threads inherit cpu affinity", func() {
 				checkCpuCount(ctx, workerRTNode)
 
-				By("Verifying ovs-vswitchd thread affinity covers reserved+isolated CPUs")
-				threadAffinity, err := ovsSwitchdThreadAffinity(ctx, workerRTNode)
-				Expect(err).ToNot(HaveOccurred())
-				baselineCpus := reservedCPUSet.Union(isolatedCPUSet)
-				for _, line := range threadAffinity {
-					if line != "" {
-						parts := strings.Split(line, ":")
-						threadsCpuset, err := cpuset.Parse(strings.TrimSpace(parts[1]))
-						Expect(err).ToNot(HaveOccurred())
-						if isOvsDpdkPMDThread(threadsCpuset, ovsDpdkCPUSet) {
-							testlog.Infof("skipping ovs-vswitchd DPDK PMD thread with affinity %s", threadsCpuset)
-							continue
+				checkThreads := func(allocated cpuset.CPUSet) {
+					GinkgoHelper()
+					waitForOVSAffinity(workerRTNode, ovsSystemdServices, allocated, cpuset.New())
+					Eventually(func(g Gomega) {
+						want := expectedOvsAffinity(reservedCPUSet, isolatedCPUSet, allocated)
+						if cpuBalanceEnabled {
+							var err error
+							want, err = expectedCPUBalanceAffinity(ctx, workerRTNode, reservedCPUSet.Union(ovsDpdkCPUSet))
+							g.Expect(err).NotTo(HaveOccurred())
 						}
-						Expect(threadsCpuset.Equals(baselineCpus)).To(BeTrue(),
-							"actual cpuset %s not equals to expected cpuset %s", threadsCpuset, baselineCpus)
-					}
-				}
-
-				By("Creating a deployment with 2 guaranteed replicas")
-				dp := newDeployment()
-				dp.Spec.Template.Spec.NodeSelector = map[string]string{"kubernetes.io/hostname": workerRTNode.Name}
-				Expect(testclient.DataPlaneClient.Create(ctx, dp)).To(Succeed(), "Unable to create Deployment")
-
-				defer func() {
-					testlog.Infof("Deleting Deployment %s", dp.Name)
-					Expect(testclient.DataPlaneClient.Delete(ctx, dp)).To(Succeed())
-					baselineCpus := reservedCPUSet.Union(isolatedCPUSet)
-					Eventually(func() bool {
-						affinities := getOvsAffinities(ctx, ovsSystemdServices, workerRTNode)
-						for pid, mask := range affinities {
-							if !mask.Equals(baselineCpus) {
-								testlog.Warningf("OVS pid %s mask is %s instead of %s", pid, mask, baselineCpus)
-								return false
-							}
-						}
-						return true
-					}, 2*time.Minute, 10*time.Second).Should(BeTrue())
-				}()
-
-				listOpts := &client.ListOptions{
-					Namespace:     dp.Namespace,
-					FieldSelector: fields.SelectorFromSet(fields.Set{"spec.nodeName": workerRTNode.Name}),
-					LabelSelector: labels.SelectorFromSet(labels.Set{"type": "telco"}),
-				}
-				podList := waitForDeploymentReady(ctx, dp, listOpts, 2)
-
-				By("Verifying GU pod CPUs are not a subset of ovs-vswitchd thread affinity")
-				postDeployThreadAffinity, err := ovsSwitchdThreadAffinity(ctx, workerRTNode)
-				Expect(err).ToNot(HaveOccurred())
-				for i := range podList.Items {
-					podcpus := getGuPodCPUs(ctx, &podList.Items[i])
-					for _, line := range postDeployThreadAffinity {
-						if line != "" {
-							parts := strings.Split(line, ":")
-							threadsCpuset, err := cpuset.Parse(strings.TrimSpace(parts[1]))
-							Expect(err).ToNot(HaveOccurred())
-							if isOvsDpdkPMDThread(threadsCpuset, ovsDpdkCPUSet) {
-								testlog.Infof("skipping ovs-vswitchd DPDK PMD thread with affinity %s", threadsCpuset)
+						masks, err := ovsSwitchdThreadAffinity(ctx, workerRTNode)
+						g.Expect(err).NotTo(HaveOccurred())
+						checked := 0
+						for _, mask := range masks {
+							if isOvsDpdkPMDThread(mask, ovsDpdkCPUSet) {
 								continue
 							}
-							testlog.Infof("ovs-vswitchd thread affinity: %s, pod %s affinity: %s", threadsCpuset, podList.Items[i].Name, podcpus)
-							Expect(podcpus.IsSubsetOf(threadsCpuset)).To(BeFalse())
+							g.Expect(mask).To(Equal(want))
+							checked++
 						}
-					}
+						g.Expect(checked).To(BeNumerically(">", 0))
+					}, 3*time.Minute, 5*time.Second).Should(Succeed())
 				}
 
-				By("Deleting one pod and waiting for replacement")
-				podToDelete := podList.Items[0]
-				Expect(pods.DeleteAndSync(ctx, testclient.DataPlaneClient, &podToDelete)).To(Succeed())
-				podList = waitForDeploymentReady(ctx, dp, listOpts, 2)
+				checkThreads(cpuset.New())
+				first := createGuPod(ctx, workerRTNode)
+				second := createGuPod(ctx, workerRTNode)
+				secondCPUs := getGuPodCPUs(ctx, second)
+				checkThreads(getGuPodCPUs(ctx, first).Union(secondCPUs))
 
-				By("Verifying GU pod CPUs are still not a subset of ovs-vswitchd thread affinity")
-				refreshedThreadAffinity, err := ovsSwitchdThreadAffinity(ctx, workerRTNode)
-				Expect(err).ToNot(HaveOccurred())
-				for i := range podList.Items {
-					podcpus := getGuPodCPUs(ctx, &podList.Items[i])
-					for _, line := range refreshedThreadAffinity {
-						if line != "" {
-							parts := strings.Split(line, ":")
-							threadsCpuset, err := cpuset.Parse(strings.TrimSpace(parts[1]))
-							Expect(err).ToNot(HaveOccurred())
-							if isOvsDpdkPMDThread(threadsCpuset, ovsDpdkCPUSet) {
-								testlog.Infof("skipping ovs-vswitchd DPDK PMD thread with affinity %s", threadsCpuset)
-								continue
-							}
-							testlog.Infof("ovs-vswitchd thread affinity: %s, pod %s affinity: %s", threadsCpuset, podList.Items[i].Name, podcpus)
-							Expect(podcpus.IsSubsetOf(threadsCpuset)).To(BeFalse())
-						}
-					}
-				}
+				Expect(pods.DeleteAndSync(ctx, testclient.DataPlaneClient, first)).To(Succeed())
+				replacement := createGuPod(ctx, workerRTNode)
+				checkThreads(getGuPodCPUs(ctx, replacement).Union(secondCPUs))
 			})
 		})
 
@@ -586,6 +488,7 @@ var _ = Describe("[performance] Cgroups and affinity", Ordered, Label(string(lab
 				Expect(err).ToNot(HaveOccurred(), "Unable to get ovnPod")
 				ovnContainerids, err := ovnPodContainers(&ovnPod)
 				Expect(err).ToNot(HaveOccurred())
+				Expect(ovnContainerids).NotTo(BeEmpty())
 				containerPid, err := nodes.ContainerPid(ctx, workerRTNode, ovnContainerids[0])
 				Expect(err).ToNot(HaveOccurred())
 				var ctnCpuset cpuset.CPUSet
@@ -614,38 +517,12 @@ var _ = Describe("[performance] Cgroups and affinity", Ordered, Label(string(lab
 			It("[test_id:89064] Verify reserved CPUs are always included in OVS affinity under workload partitioning", func() {
 				checkCpuCount(ctx, workerRTNode)
 
-				By("Verify reserved CPUs are part of OVS affinity before creating GU pods")
-				ovsAffinities := getOvsAffinities(ctx, ovsSystemdServices, workerRTNode)
-				for pid, mask := range ovsAffinities {
-					Expect(reservedCPUSet.IsSubsetOf(mask)).To(BeTrue(),
-						"Reserved CPUs (%s) should be a subset of OVS affinity (%s) for pid %s", reservedCPUSet, mask, pid)
-				}
-
-				By("Create a GU pod and verify reserved CPUs remain in OVS affinity")
-				testpod := createGuPod(ctx, workerRTNode)
-				guPodCPUs := getGuPodCPUs(ctx, testpod)
-
-				ovsAffinities = getOvsAffinities(ctx, ovsSystemdServices, workerRTNode)
-				for pid, mask := range ovsAffinities {
-					testlog.Infof("OVS pid %s affinity with GU pod: %s", pid, mask)
-					Expect(reservedCPUSet.IsSubsetOf(mask)).To(BeTrue(),
-						"Reserved CPUs (%s) should still be a subset of OVS affinity (%s) for pid %s", reservedCPUSet, mask, pid)
-					Expect(guPodCPUs.IsSubsetOf(mask)).To(BeFalse(),
-						"GU pod CPUs (%s) should NOT be a subset of OVS affinity (%s)", guPodCPUs, mask)
-				}
-
-				By("Delete the GU pod and verify reserved CPUs are still in OVS affinity")
-				Expect(pods.DeleteAndSync(ctx, testclient.DataPlaneClient, testpod)).To(Succeed())
-
-				baselineCpus := reservedCPUSet.Union(isolatedCPUSet)
-				ovsAffinities = getOvsAffinities(ctx, ovsSystemdServices, workerRTNode)
-				for pid, mask := range ovsAffinities {
-					testlog.Infof("OVS pid %s affinity after GU pod deletion: %s", pid, mask)
-					Expect(reservedCPUSet.IsSubsetOf(mask)).To(BeTrue(),
-						"Reserved CPUs (%s) should be a subset of OVS affinity (%s) for pid %s after deletion", reservedCPUSet, mask, pid)
-					Expect(mask).To(Equal(baselineCpus),
-						"OVS affinity should return to reserved+isolated after GU pod deletion")
-				}
+				waitForOVSAffinity(workerRTNode, ovsSystemdServices, cpuset.New(), reservedCPUSet)
+				pod := createGuPod(ctx, workerRTNode)
+				assigned := getGuPodCPUs(ctx, pod)
+				waitForOVSAffinity(workerRTNode, ovsSystemdServices, assigned, reservedCPUSet)
+				Expect(pods.DeleteAndSync(ctx, testclient.DataPlaneClient, pod)).To(Succeed())
+				waitForOVSAffinity(workerRTNode, ovsSystemdServices, cpuset.New(), reservedCPUSet.Union(assigned))
 			})
 
 			It("[test_id:89065] Verify OVS affinity excludes CPUs pinned by guaranteed pods under workload partitioning", func() {
@@ -668,70 +545,50 @@ var _ = Describe("[performance] Cgroups and affinity", Ordered, Label(string(lab
 				}
 
 				By(fmt.Sprintf("Creating GU pods to consume %d available isolated CPUs", availableCPUs))
-				var guPods []*corev1.Pod
-				remainingIsolated := availableCPUs
-				for remainingIsolated > 0 {
-					cpuRequest := remainingIsolated
-					if cpuRequest > 2 {
-						cpuRequest = 2
-					}
-					testpod := pods.GetTestPod()
-					testpod.Namespace = testutils.NamespaceTesting
-					testpod.Spec.Containers[0].Resources = corev1.ResourceRequirements{
-						Limits: corev1.ResourceList{
-							corev1.ResourceCPU:    resource.MustParse(fmt.Sprintf("%d", cpuRequest)),
-							corev1.ResourceMemory: resource.MustParse("200Mi"),
-						},
-					}
-					testpod.Spec.NodeSelector = map[string]string{testutils.LabelHostname: workerRTNode.Name}
-					err := testclient.DataPlaneClient.Create(ctx, testpod)
-					Expect(err).ToNot(HaveOccurred())
-					testpod, err = pods.WaitForCondition(ctx, client.ObjectKeyFromObject(testpod), corev1.PodReady, corev1.ConditionTrue, 5*time.Minute)
-					pods.DumpStateOnFailure(ctx, testclient.K8sClient, testpod, err)
-					Expect(err).ToNot(HaveOccurred())
-					Expect(testpod.Status.QOSClass).To(Equal(corev1.PodQOSGuaranteed))
-					guPods = append(guPods, testpod)
-					remainingIsolated -= cpuRequest
+				allocated := cpuset.New()
+				for range availableCPUs / 2 {
+					pod := createGuPod(ctx, workerRTNode)
+					allocated = allocated.Union(getGuPodCPUs(ctx, pod))
 				}
-
-				defer func() {
-					for _, p := range guPods {
-						testlog.Infof("Cleaning up GU pod %s", p.Name)
-						Expect(pods.DeleteAndSync(ctx, testclient.DataPlaneClient, p)).To(Succeed())
-					}
-					baselineCpus := reservedCPUSet.Union(isolatedCPUSet)
-					Eventually(func() bool {
-						affinities := getOvsAffinities(ctx, ovsSystemdServices, workerRTNode)
-						for pid, mask := range affinities {
-							if !mask.Equals(baselineCpus) {
-								testlog.Warningf("OVS pid %s mask is %s instead of %s", pid, mask, baselineCpus)
-								return false
-							}
-						}
-						return true
-					}, 5*time.Minute, 10*time.Second).Should(BeTrue())
-				}()
-
-				guPodCPUs := cpuset.New()
-				for _, p := range guPods {
-					guPodCPUs = guPodCPUs.Union(getGuPodCPUs(ctx, p))
-				}
-				expected := expectedOvsAffinity(reservedCPUSet, isolatedCPUSet, guPodCPUs)
-				testlog.Infof("GU pod CPUs: %s, expected OVS affinity: %s", guPodCPUs, expected)
-
-				By("Verify OVS affinity excludes the guaranteed pods' pinned CPUs")
-				ovsAffinities := getOvsAffinities(ctx, ovsSystemdServices, workerRTNode)
-				for pid, mask := range ovsAffinities {
-					testlog.Infof("OVS pid %s affinity: %s (expected: %s)", pid, mask, expected)
-					Expect(mask.Equals(expected)).To(BeTrue(),
-						"OVS pid %s affinity (%s) should equal expected (%s) after GU pod pinning",
-						pid, mask, expected)
-				}
+				waitForOVSAffinity(workerRTNode, ovsSystemdServices, allocated, reservedCPUSet)
 			})
 		})
 
 	})
 })
+
+func rebootAffinityNode(ctx context.Context, node *corev1.Node) {
+	GinkgoHelper()
+	By(fmt.Sprintf("Rebooting node %q", node.Name))
+	bootID, err := nodes.GetBootID(node.Name)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(bootID).NotTo(BeEmpty())
+	// The reboot can interrupt exec. Confirm it using the changed boot ID.
+	_, _ = nodes.ExecCommand(ctx, node, []string{"chroot", "/rootfs", "systemctl", "reboot"})
+	nodes.WaitForRebootedOrFail("Reboot", node.Name, bootID, 20*time.Minute, 30*time.Second)
+}
+
+func readNodeCPUSet(ctx context.Context, node *corev1.Node, path string) (cpuset.CPUSet, error) {
+	out, err := nodes.ExecCommand(ctx, node, []string{"cat", path})
+	if err != nil {
+		return cpuset.CPUSet{}, fmt.Errorf("read %s on %s: %w", path, node.Name, err)
+	}
+	return cpuset.Parse(strings.TrimSpace(string(out)))
+}
+
+func expectedCPUBalanceAffinity(ctx context.Context, node *corev1.Node, reserved cpuset.CPUSet) (cpuset.CPUSet, error) {
+	// Use the kubelet CPU manager checkpoint as an independent source for the
+	// unallocated pool. Strict CPU reservation can omit reserved CPUs from it.
+	pool, err := nodes.CpuManagerCpuSet(ctx, node)
+	if err != nil {
+		return cpuset.CPUSet{}, err
+	}
+	schedulable, err := readNodeCPUSet(ctx, node, filepath.Join(cgroupRoot, "cpuset.cpus.effective"))
+	if err != nil {
+		return cpuset.CPUSet{}, err
+	}
+	return pool.Union(reserved).Intersection(schedulable), nil
+}
 
 // checkCpuCount check if the node has sufficient cpus
 func checkCpuCount(ctx context.Context, workerNode *corev1.Node) {
@@ -768,7 +625,10 @@ func ovnCnfNodePod(ctx context.Context, workerNode *corev1.Node) (corev1.Pod, er
 		}
 	}
 	testlog.Infof("ovn kube node pod running on %s is %s", workerNode.Name, ovnKubeNodePod.Name)
-	return ovnKubeNodePod, err
+	if ovnKubeNodePod.Name == "" {
+		return ovnKubeNodePod, fmt.Errorf("no OVN node pod found on %s", workerNode.Name)
+	}
+	return ovnKubeNodePod, nil
 }
 
 // ovnPodContainers returns containerids of all containers running inside ovn kube node pod
@@ -797,10 +657,9 @@ func getCPUMaskForPids(ctx context.Context, pidList []string, targetNode *corev1
 		}
 		cpumask := testutils.ToString(out)
 
-		mask := strings.SplitAfter(cpumask, " ")
-		maskSet, err := cpuset.Parse(mask[len(mask)-1])
+		maskSet, err := parseTasksetCPUSet(cpumask)
 		if err != nil {
-			return nil, fmt.Errorf("failed to parse cpuset: %s", err)
+			return nil, fmt.Errorf("parse affinity of PID %s: %w", pid, err)
 		}
 		pidToCPUSet[pid] = maskSet
 	}
@@ -855,35 +714,38 @@ func newDeployment() *appsv1.Deployment {
 // ovsSystemdServicesOnOvsSlice returns the systemd services dependent on ovs.slice cgroup
 func ovsSystemdServicesOnOvsSlice(ctx context.Context, workerRTNode *corev1.Node) []string {
 	GinkgoHelper()
-	ovsServices, err := systemd.ShowProperty(context.TODO(), "ovs.slice", "RequiredBy", workerRTNode)
+	ovsServices, err := systemd.ShowPropertyValue(ctx, "ovs.slice", "RequiredBy", workerRTNode)
 	Expect(err).ToNot(HaveOccurred())
-	serviceList := strings.Split(strings.TrimSpace(ovsServices), "=")
-	ovsSystemdServices := strings.Split(serviceList[1], " ")
-	Expect(len(ovsSystemdServices)).ToNot(Equal(0), "OVS Services not moved under ovs.slice cgroup")
-	return ovsSystemdServices
+	services := strings.Fields(ovsServices)
+	Expect(services).NotTo(BeEmpty(), "no OVS services found in ovs.slice")
+	return services
 }
 
 // ovsPids Returns Pid of ovs services running inside the ovs.slice cgroup
 func ovsPids(ctx context.Context, ovsSystemdServices []string, workerRTNode *corev1.Node) ([]string, error) {
 	var pidList []string
-	var errRet error
 	for _, service := range ovsSystemdServices {
-		//we need to ignore oneshot services which are part of ovs.slices
-		serviceType, err := systemd.ShowProperty(ctx, service, "Type", workerRTNode)
+		serviceType, err := systemd.ShowPropertyValue(ctx, service, "Type", workerRTNode)
 		if err != nil {
 			return nil, err
 		}
-		if strings.Contains(serviceType, "oneshot") {
+		if strings.TrimSpace(serviceType) == "oneshot" {
 			continue
 		}
-		pid, err := systemd.ShowProperty(context.TODO(), service, "ExecMainPID", workerRTNode)
-		if errRet != nil {
-			errRet = err
+		pid, err := systemd.ShowPropertyValue(ctx, service, "MainPID", workerRTNode)
+		if err != nil {
+			return nil, err
 		}
-		ovsPid := strings.Split(strings.TrimSpace(pid), "=")
-		pidList = append(pidList, ovsPid[1])
+		pid = strings.TrimSpace(pid)
+		if n, err := strconv.Atoi(pid); err != nil || n <= 0 {
+			return nil, fmt.Errorf("no running main PID for %s: %q", service, pid)
+		}
+		pidList = append(pidList, pid)
 	}
-	return pidList, errRet
+	if len(pidList) == 0 {
+		return nil, fmt.Errorf("no running OVS processes on %s", workerRTNode.Name)
+	}
+	return pidList, nil
 }
 
 // taskSet returns cpus used by the pid
@@ -892,29 +754,43 @@ func taskSet(ctx context.Context, pid string, workerRTNode *corev1.Node) cpuset.
 	cmd := []string{"taskset", "-pc", pid}
 	out, err := nodes.ExecCommand(ctx, workerRTNode, cmd)
 	Expect(err).ToNot(HaveOccurred(), "unable to fetch cpus using taskset")
-	output := testutils.ToString(out)
-	tasksetOutput := strings.Split(strings.TrimSpace(output), ":")
-	cpus := strings.TrimSpace(tasksetOutput[1])
-	ctnCpuset, err := cpuset.Parse(cpus)
-	Expect(err).ToNot(HaveOccurred(), "Unable to parse %s", cpus)
+	ctnCpuset, err := parseTasksetCPUSet(string(out))
+	Expect(err).NotTo(HaveOccurred())
 	return ctnCpuset
 }
 
+func parseTasksetCPUSet(output string) (cpuset.CPUSet, error) {
+	_, mask, ok := strings.Cut(output, ":")
+	mask = strings.TrimSpace(mask)
+	if !ok || mask == "" {
+		return cpuset.CPUSet{}, fmt.Errorf("unexpected taskset output: %q", output)
+	}
+	return cpuset.Parse(mask)
+}
+
 // ovsSwitchdThreadAffinity returns cpu affinity of ovs-vswitchd threads
-func ovsSwitchdThreadAffinity(ctx context.Context, workerRTNode *corev1.Node) ([]string, error) {
-	cmd := []string{"pidof", "ovs-vswitchd"}
-	switchdPidB, err := nodes.ExecCommand(ctx, workerRTNode, cmd)
+func ovsSwitchdThreadAffinity(ctx context.Context, node *corev1.Node) ([]cpuset.CPUSet, error) {
+	pid, err := systemd.ShowPropertyValue(ctx, "ovs-vswitchd.service", "MainPID", node)
 	if err != nil {
-		return nil, fmt.Errorf("unable to get pid of ovs-vswitchd process")
+		return nil, err
 	}
-	ovsswitchdPid := strings.TrimSpace(string(switchdPidB))
-	affinity := []string{"taskset", "-apc", ovsswitchdPid}
-	out, err := nodes.ExecCommand(ctx, workerRTNode, affinity)
+	pid = strings.TrimSpace(pid)
+	if n, err := strconv.Atoi(pid); err != nil || n <= 0 {
+		return nil, fmt.Errorf("no running ovs-vswitchd PID: %q", pid)
+	}
+	out, err := nodes.ExecCommand(ctx, node, []string{"taskset", "-apc", pid})
 	if err != nil {
-		return nil, fmt.Errorf("unable to fetch thread affinity of ovs-vswitchd process")
+		return nil, err
 	}
-	threadAffinity := strings.Split(string(out), "\n")
-	return threadAffinity, nil
+	var masks []cpuset.CPUSet
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		mask, err := parseTasksetCPUSet(line)
+		if err != nil {
+			return nil, err
+		}
+		masks = append(masks, mask)
+	}
+	return masks, nil
 }
 
 // isOvsDpdkPMDThread returns true when the thread's CPU affinity falls entirely
@@ -924,10 +800,7 @@ func isOvsDpdkPMDThread(threadCPUs, ovsDpdkCPUs cpuset.CPUSet) bool {
 	return ovsDpdkCPUs.Size() > 0 && threadCPUs.IsSubsetOf(ovsDpdkCPUs)
 }
 
-// expectedOvsAffinity computes the expected OVN/OVS CPU affinity set.
-// Formula: (reserved + isolated) - GU_Pinned
-// reserved+isolated is the profile-derived baseline for OVS. Subtracting
-// GU-pinned CPUs yields the expected affinity when GU pods are running.
+// expectedOvsAffinity is the legacy OVN-K pool for the test profile.
 func expectedOvsAffinity(reservedCPUs, isolatedCPUs, guPodCPUs cpuset.CPUSet) cpuset.CPUSet {
 	return reservedCPUs.Union(isolatedCPUs).Difference(guPodCPUs)
 }
@@ -940,6 +813,7 @@ func getOvnContainerAffinity(ctx context.Context, node *corev1.Node) cpuset.CPUS
 	Expect(err).ToNot(HaveOccurred(), "Unable to get ovnPod")
 	containerIds, err := ovnPodContainers(&ovnPod)
 	Expect(err).ToNot(HaveOccurred())
+	Expect(containerIds).NotTo(BeEmpty())
 	pid, err := nodes.ContainerPid(ctx, node, containerIds[0])
 	Expect(err).ToNot(HaveOccurred())
 	time.Sleep(30 * time.Second)
@@ -948,55 +822,10 @@ func getOvnContainerAffinity(ctx context.Context, node *corev1.Node) cpuset.CPUS
 	return affinity
 }
 
-// getOvsAffinities returns a pid-to-cpuset map for all OVS service processes
-// on the given node, waiting 30s for affinity to stabilise.
-func getOvsAffinities(ctx context.Context, services []string, node *corev1.Node) map[string]cpuset.CPUSet {
-	GinkgoHelper()
-	pidList, err := ovsPids(ctx, services, node)
-	Expect(err).ToNot(HaveOccurred())
-	time.Sleep(30 * time.Second)
-	affinities, err := getCPUMaskForPids(ctx, pidList, node)
-	Expect(err).ToNot(HaveOccurred())
-	return affinities
-}
-
-// verifyOvsAffinity asserts that every OVS process has the given expected CPU set.
-func verifyOvsAffinity(ovsAffinities map[string]cpuset.CPUSet, expected cpuset.CPUSet) {
-	GinkgoHelper()
-	for pid, mask := range ovsAffinities {
-		testlog.Infof("OVS pid %s affinity: %s (expected: %s)", pid, mask, expected)
-		Expect(mask).To(Equal(expected))
-	}
-}
-
-// verifyOvsMatchesExpected validates OVS affinity in both workload-partitioning
-// and non-workload-partitioning modes.
-func verifyOvsMatchesExpected(ovnAffinity cpuset.CPUSet,
-	ovsAffinities map[string]cpuset.CPUSet,
-	isWorkloadPartitioningEnabled bool,
-	expectedCPUSets map[string]cpuset.CPUSet) {
-	GinkgoHelper()
-	reservedCPUs, ok := expectedCPUSets[cpuSetReserved]
-	Expect(ok).To(BeTrue(), "expected CPU map should include %q", cpuSetReserved)
-	isolatedCPUs, ok := expectedCPUSets[cpuSetIsolated]
-	Expect(ok).To(BeTrue(), "expected CPU map should include %q", cpuSetIsolated)
-	guPodCPUs, ok := expectedCPUSets[cpuSetGUPod]
-	Expect(ok).To(BeTrue(), "expected CPU map should include %q", cpuSetGUPod)
-
-	if !isWorkloadPartitioningEnabled {
-		expectedAffinity := expectedOvsAffinity(reservedCPUs, isolatedCPUs, guPodCPUs)
-		Expect(ovnAffinity).To(Equal(expectedAffinity),
-			"Without WP, OVN container should be restricted to reserved+isolated CPUs excluding GU pod CPUs")
-		verifyOvsAffinity(ovsAffinities, expectedAffinity)
-		return
-	}
-	Expect(ovnAffinity).To(Equal(reservedCPUs),
-		"Under WP, OVN container should be restricted to reserved cpus")
-	verifyOvsAffinity(ovsAffinities, expectedOvsAffinity(reservedCPUs, isolatedCPUs, guPodCPUs))
-}
-
 func parseProfileCPUSets(profile *performancev2.PerformanceProfile) map[string]cpuset.CPUSet {
 	GinkgoHelper()
+	Expect(profile).NotTo(BeNil())
+	Expect(profile.Spec.CPU).NotTo(BeNil())
 	cpuSets := map[string]cpuset.CPUSet{
 		cpuSetReserved: cpuset.New(),
 		cpuSetIsolated: cpuset.New(),
@@ -1036,13 +865,13 @@ func createGuPod(ctx context.Context, node *corev1.Node) *corev1.Pod {
 		},
 	}
 	testpod.Spec.NodeSelector = map[string]string{testutils.LabelHostname: node.Name}
-	err := testclient.DataPlaneClient.Create(ctx, testpod)
-	Expect(err).ToNot(HaveOccurred())
-	testpod, err = pods.WaitForCondition(ctx, client.ObjectKeyFromObject(testpod), corev1.PodReady, corev1.ConditionTrue, 5*time.Minute)
+	Expect(testclient.DataPlaneClient.Create(ctx, testpod)).To(Succeed())
+	DeferCleanup(pods.DeleteAndSync, testclient.DataPlaneClient, testpod.DeepCopy())
+	testpod, err := pods.WaitForCondition(ctx, client.ObjectKeyFromObject(testpod), corev1.PodReady, corev1.ConditionTrue, 5*time.Minute)
 	pods.DumpStateOnFailure(ctx, testclient.K8sClient, testpod, err)
 	Expect(err).ToNot(HaveOccurred())
+	Expect(testpod).NotTo(BeNil())
 	Expect(testpod.Status.QOSClass).To(Equal(corev1.PodQOSGuaranteed))
-	testlog.Infof("GU pod %s pinned to cpus %s", testpod.Name, getGuPodCPUs(ctx, testpod))
 	return testpod
 }
 
@@ -1063,26 +892,28 @@ func waitForDeploymentReady(ctx context.Context, dp *appsv1.Deployment, listOpts
 			testlog.Warningf("Deployment %q: %d/%d replicas ready", dpObj.String(), dp.Status.ReadyReplicas, replicas)
 			return false
 		}
-		if len(podList.Items) == 0 {
-			return false
-		}
-		for _, s := range podList.Items[0].Status.ContainerStatuses {
-			if !s.Ready {
-				return false
+		ready := 0
+		for _, pod := range podList.Items {
+			for _, condition := range pod.Status.Conditions {
+				if pod.DeletionTimestamp == nil && condition.Type == corev1.PodReady && condition.Status == corev1.ConditionTrue {
+					podList.Items[ready] = pod
+					ready++
+					break
+				}
 			}
 		}
+		if ready != int(replicas) {
+			return false
+		}
+		podList.Items = podList.Items[:ready]
 		return true
 	}, 5*time.Minute, 10*time.Second).Should(BeTrue())
 	return podList
 }
 
-// collectGuCPUsFromPodList lists pods matching the given options and returns
-// the union of all their exclusively pinned CPUs.
-func collectGuCPUsFromPodList(ctx context.Context, listOpts *client.ListOptions) cpuset.CPUSet {
+// guaranteedPodCPUs returns the union of CPUs assigned to the ready pods.
+func guaranteedPodCPUs(ctx context.Context, podList *corev1.PodList) cpuset.CPUSet {
 	GinkgoHelper()
-	podList := &corev1.PodList{}
-	err := testclient.DataPlaneClient.List(ctx, podList, listOpts)
-	Expect(err).ToNot(HaveOccurred())
 	allCPUs := cpuset.New()
 	for i := range podList.Items {
 		allCPUs = allCPUs.Union(getGuPodCPUs(ctx, &podList.Items[i]))
@@ -1097,8 +928,8 @@ func getGuPodCPUs(ctx context.Context, pod *corev1.Pod) cpuset.CPUSet {
 	cmd := []string{"taskset", "-pc", "1"}
 	outputb, err := pods.ExecCommandOnPod(testclient.K8sClient, pod, "", cmd)
 	Expect(err).ToNot(HaveOccurred())
-	parts := bytes.Split(outputb, []byte(":"))
-	podcpus, err := cpuset.Parse(strings.TrimSpace(string(parts[1])))
-	Expect(err).ToNot(HaveOccurred())
-	return podcpus
+	podCPUs, err := parseTasksetCPUSet(string(outputb))
+	Expect(err).NotTo(HaveOccurred())
+	Expect(podCPUs.Size()).To(Equal(2), "expected an exclusive two-CPU allocation for %s", pod.Name)
+	return podCPUs
 }
