@@ -661,6 +661,9 @@ var _ = Describe("Machine Config cpubalance", func() {
 			Expect(files).NotTo(HaveKey(configPath))
 			Expect(units).NotTo(HaveKey("cpubalance.service"))
 			Expect(units["ocp-tuned-one-shot.service"].Dropins).To(BeEmpty())
+			for _, dropin := range cpubalanceSliceDropinPaths() {
+				Expect(files).NotTo(HaveKey(dropin), "cpu weight drop-ins must not be deployed without cpubalance")
+			}
 			return
 		}
 
@@ -689,12 +692,53 @@ var _ = Describe("Machine Config cpubalance", func() {
 			HaveField("Name", Equal("01-reload-cpubalance.conf")),
 			HaveField("Contents", HaveValue(ContainSubstring("ExecStartPost=-/usr/bin/systemctl --no-block try-reload-or-restart cpubalance.service\n"))),
 		)))
+
+		// testutils.NewPerformanceProfile reserves "0-3" (4 CPUs): the
+		// housekeeping weight is 157 on kubelet's cpu.weight scale. kubelet
+		// weights kubepods.slice itself with the isolated count (node
+		// allocatable), so it gets no drop-in.
+		for path, want := range map[string]string{
+			"/etc/systemd/system/init.scope.d/10-cpubalance-cpu-weight.conf":    "[Scope]\nCPUWeight=157\n",
+			"/etc/systemd/system/system.slice.d/10-cpubalance-cpu-weight.conf":  "[Slice]\nCPUWeight=157\n",
+			"/etc/systemd/system/machine.slice.d/10-cpubalance-cpu-weight.conf": "[Slice]\nCPUWeight=157\n",
+		} {
+			Expect(files).To(HaveKey(path))
+			Expect(files[path].Mode).To(HaveValue(Equal(0644)))
+			Expect(files[path].Contents.Source).NotTo(BeNil())
+			encoded, ok := strings.CutPrefix(*files[path].Contents.Source, "data:text/plain;charset=utf-8;base64,")
+			Expect(ok).To(BeTrue())
+			content, err := base64.StdEncoding.DecodeString(encoded)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(content)).To(ContainSubstring(want))
+		}
+		Expect(files).NotTo(HaveKey("/etc/systemd/system/kubepods.slice.d/10-cpubalance-cpu-weight.conf"),
+			"kubelet derives the kubepods weight from node allocatable; no drop-in is needed")
 	},
 		Entry("with the exact opt-in", map[string]string{"cpubalance": "new"}, true),
 		Entry("with no annotation", nil, false),
 		Entry("with an unknown value", map[string]string{"cpubalance": "old"}, false),
 	)
 })
+
+func cpubalanceSliceDropinPaths() []string {
+	return []string{
+		"/etc/systemd/system/init.scope.d/10-cpubalance-cpu-weight.conf",
+		"/etc/systemd/system/system.slice.d/10-cpubalance-cpu-weight.conf",
+		"/etc/systemd/system/machine.slice.d/10-cpubalance-cpu-weight.conf",
+	}
+}
+
+var _ = DescribeTable("cpuWeightForCPUs", func(count int, want int64) {
+	Expect(cpuWeightForCPUs(count)).To(Equal(want))
+},
+	// kubelet's scale: shares = count*1024, weight = 1 + (shares-2)*9999/262142.
+	Entry("no CPUs gets the minimum weight", 0, int64(1)),
+	Entry("one CPU", 1, int64(39)),
+	Entry("two CPUs", 2, int64(79)),
+	Entry("four CPUs", 4, int64(157)),
+	Entry("256 CPUs saturates the shares range", 256, int64(10000)),
+	Entry("more CPUs than the shares range", 512, int64(10000)),
+)
 
 var _ = Describe("Machine Config invalid input", func() {
 	It("rejects a nil profile", func() {

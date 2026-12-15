@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"text/template"
 
 	assets "github.com/openshift/cluster-node-tuning-operator/assets/performanceprofile"
@@ -76,10 +77,20 @@ const (
 	ovsDynamicPinningTriggerFile     = "ovs-enable-dynamic-cpu-affinity"
 	ovsDynamicPinningTriggerHostFile = "/var/lib/ovn-ic/etc/enable_dynamic_cpu_affinity"
 
-	cpubalanceConfigDir    = "/etc/cpubalance.d"
-	cpubalanceConfigFile   = "cpubalance-ocp-fully-dynamic.toml"
-	cpubalanceService      = "cpubalance.service"
-	cpubalanceReloadDropin = "01-reload-cpubalance.conf"
+	cpubalanceConfigDir     = "/etc/cpubalance.d"
+	cpubalanceConfigFile    = "cpubalance-ocp-fully-dynamic.toml"
+	cpubalanceService       = "cpubalance.service"
+	cpubalanceReloadDropin  = "01-reload-cpubalance.conf"
+	cpubalanceCPUDropinName = "10-cpubalance-cpu-weight.conf"
+
+	// The CPU weight scale kubelet applies to the kubepods cgroup: a CPU
+	// count becomes CFS shares (count * 1024) which become a cgroup v2
+	// cpu.weight through 1 + (shares - 2) * 9999 / 262142
+	// (k8s.io/kubernetes/pkg/kubelet/cm MilliCPUToShares and getCPUWeight).
+	cpuSharesPerCPU = 1024
+	minCPUShares    = 2
+	maxCPUShares    = 262144
+	maxCPUWeight    = 10000
 
 	ovsDpdkCPUsConfigure = "ovs-dpdk-cpus-configure"
 
@@ -451,6 +462,20 @@ func getIgnitionConfig(profile *performancev2.PerformanceProfile, opts *componen
 			return nil, err
 		}
 		ignitionConfig.Systemd.Units = append(ignitionConfig.Systemd.Units, service)
+
+		// cpubalance lets housekeeping services and pods share the same CPUs,
+		// so weight the housekeeping slices by the reserved CPU count, on the
+		// same scale kubelet uses to weight kubepods with the isolated count
+		// (node allocatable). Without this, the systemd default weight of 100
+		// has system services compete against the much higher weight kubelet
+		// gives kubepods.
+		dropins, err := getCPUBalanceSliceDropins(profile)
+		if err != nil {
+			return nil, err
+		}
+		for _, dropin := range dropins {
+			addContent(ignitionConfig, []byte(dropin.contents), dropin.path, ptr.To(0644))
+		}
 	}
 
 	if opts.OvsDpdkCPUs != "" {
@@ -530,6 +555,72 @@ func embeddedEnabledUnit(name string) (igntypes.Unit, error) {
 		return igntypes.Unit{}, fmt.Errorf("read unit %s: %w", name, err)
 	}
 	return igntypes.Unit{Name: name, Enabled: ptr.To(true), Contents: ptr.To(string(content))}, nil
+}
+
+// cpuWeightForCPUs converts a CPU count to a cgroup v2 cpu.weight on kubelet's
+// scale, so the weights below stay comparable to the kubepods weight kubelet
+// derives from node allocatable.
+func cpuWeightForCPUs(count int) int64 {
+	shares := max(int64(count)*cpuSharesPerCPU, minCPUShares)
+	if shares >= maxCPUShares {
+		return maxCPUWeight
+	}
+	return 1 + (shares-minCPUShares)*9999/262142
+}
+
+// sliceDropin is a systemd drop-in file deployed at a fixed path.
+type sliceDropin struct {
+	path     string
+	contents string
+}
+
+// getCPUBalanceSliceDropins returns drop-ins that weight the housekeeping
+// cgroups cpubalance lets mix with pods on the same CPUs, proportionally to
+// the reserved CPU count. kubelet already weights kubepods.slice with the
+// isolated CPU count (node allocatable) on the same scale, so both sides get
+// CPU time proportional to the CPUs they are expected to occupy when they
+// compete.
+func getCPUBalanceSliceDropins(profile *performancev2.PerformanceProfile) ([]sliceDropin, error) {
+	if profile.Spec.CPU.Reserved == nil {
+		return nil, fmt.Errorf("performance profile %q requires spec.cpu.reserved", profile.Name)
+	}
+	reserved, err := cpuset.Parse(string(*profile.Spec.CPU.Reserved))
+	if err != nil {
+		return nil, fmt.Errorf("parse reserved CPUs %q: %w", string(*profile.Spec.CPU.Reserved), err)
+	}
+
+	// init.scope is a scope unit, the rest are slices. kubepods.slice is
+	// deliberately absent: kubelet already weights it with the isolated CPU
+	// count, derived from node allocatable, on this same scale.
+	weighted := []struct {
+		unit    string
+		section string
+	}{
+		{unit: "init.scope", section: "Scope"},
+		{unit: "system.slice", section: "Slice"},
+		{unit: "machine.slice", section: "Slice"},
+	}
+	weight := fmt.Sprintf("CPUWeight=%d", cpuWeightForCPUs(reserved.Size()))
+
+	dropins := make([]sliceDropin, 0, len(weighted))
+	for _, w := range weighted {
+		var contents strings.Builder
+		fmt.Fprintln(&contents, "# Managed by the Node Tuning Operator. Do not edit.")
+		fmt.Fprintln(&contents, "#")
+		fmt.Fprintln(&contents, "# cpubalance lets housekeeping services and pods share the same CPUs.")
+		fmt.Fprintln(&contents, "# Weight this cgroup by the number of reserved CPUs housekeeping is")
+		fmt.Fprintln(&contents, "# expected to occupy, on kubelet's own cpu.weight scale, so housekeeping")
+		fmt.Fprintln(&contents, "# and pods (which kubelet weights with the isolated CPU count) receive")
+		fmt.Fprintln(&contents, "# CPU time proportional to their CPU count when they compete.")
+		fmt.Fprintln(&contents, "")
+		fmt.Fprintf(&contents, "[%s]\n", w.section)
+		fmt.Fprintln(&contents, weight)
+		dropins = append(dropins, sliceDropin{
+			path:     "/etc/systemd/system/" + w.unit + ".d/" + cpubalanceCPUDropinName,
+			contents: contents.String(),
+		})
+	}
+	return dropins, nil
 }
 
 func getSystemdContent(options []*unit.UnitOption) (string, error) {

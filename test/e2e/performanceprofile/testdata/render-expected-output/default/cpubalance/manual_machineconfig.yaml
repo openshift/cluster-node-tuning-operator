@@ -98,6 +98,27 @@ spec:
         path: /etc/cpubalance.d/cpubalance-ocp-fully-dynamic.toml
         user: {}
       - contents:
+          source: data:text/plain;charset=utf-8;base64,IyBNYW5hZ2VkIGJ5IHRoZSBOb2RlIFR1bmluZyBPcGVyYXRvci4gRG8gbm90IGVkaXQuCiMKIyBjcHViYWxhbmNlIGxldHMgaG91c2VrZWVwaW5nIHNlcnZpY2VzIGFuZCBwb2RzIHNoYXJlIHRoZSBzYW1lIENQVXMuCiMgV2VpZ2h0IHRoaXMgY2dyb3VwIGJ5IHRoZSBudW1iZXIgb2YgcmVzZXJ2ZWQgQ1BVcyBob3VzZWtlZXBpbmcgaXMKIyBleHBlY3RlZCB0byBvY2N1cHksIG9uIGt1YmVsZXQncyBvd24gY3B1LndlaWdodCBzY2FsZSwgc28gaG91c2VrZWVwaW5nCiMgYW5kIHBvZHMgKHdoaWNoIGt1YmVsZXQgd2VpZ2h0cyB3aXRoIHRoZSBpc29sYXRlZCBDUFUgY291bnQpIHJlY2VpdmUKIyBDUFUgdGltZSBwcm9wb3J0aW9uYWwgdG8gdGhlaXIgQ1BVIGNvdW50IHdoZW4gdGhleSBjb21wZXRlLgoKW1Njb3BlXQpDUFVXZWlnaHQ9MzkK
+          verification: {}
+        group: {}
+        mode: 420
+        path: /etc/systemd/system/init.scope.d/10-cpubalance-cpu-weight.conf
+        user: {}
+      - contents:
+          source: data:text/plain;charset=utf-8;base64,IyBNYW5hZ2VkIGJ5IHRoZSBOb2RlIFR1bmluZyBPcGVyYXRvci4gRG8gbm90IGVkaXQuCiMKIyBjcHViYWxhbmNlIGxldHMgaG91c2VrZWVwaW5nIHNlcnZpY2VzIGFuZCBwb2RzIHNoYXJlIHRoZSBzYW1lIENQVXMuCiMgV2VpZ2h0IHRoaXMgY2dyb3VwIGJ5IHRoZSBudW1iZXIgb2YgcmVzZXJ2ZWQgQ1BVcyBob3VzZWtlZXBpbmcgaXMKIyBleHBlY3RlZCB0byBvY2N1cHksIG9uIGt1YmVsZXQncyBvd24gY3B1LndlaWdodCBzY2FsZSwgc28gaG91c2VrZWVwaW5nCiMgYW5kIHBvZHMgKHdoaWNoIGt1YmVsZXQgd2VpZ2h0cyB3aXRoIHRoZSBpc29sYXRlZCBDUFUgY291bnQpIHJlY2VpdmUKIyBDUFUgdGltZSBwcm9wb3J0aW9uYWwgdG8gdGhlaXIgQ1BVIGNvdW50IHdoZW4gdGhleSBjb21wZXRlLgoKW1NsaWNlXQpDUFVXZWlnaHQ9MzkK
+          verification: {}
+        group: {}
+        mode: 420
+        path: /etc/systemd/system/system.slice.d/10-cpubalance-cpu-weight.conf
+        user: {}
+      - contents:
+          source: data:text/plain;charset=utf-8;base64,IyBNYW5hZ2VkIGJ5IHRoZSBOb2RlIFR1bmluZyBPcGVyYXRvci4gRG8gbm90IGVkaXQuCiMKIyBjcHViYWxhbmNlIGxldHMgaG91c2VrZWVwaW5nIHNlcnZpY2VzIGFuZCBwb2RzIHNoYXJlIHRoZSBzYW1lIENQVXMuCiMgV2VpZ2h0IHRoaXMgY2dyb3VwIGJ5IHRoZSBudW1iZXIgb2YgcmVzZXJ2ZWQgQ1BVcyBob3VzZWtlZXBpbmcgaXMKIyBleHBlY3RlZCB0byBvY2N1cHksIG9uIGt1YmVsZXQncyBvd24gY3B1LndlaWdodCBzY2FsZSwgc28gaG91c2VrZWVwaW5nCiMgYW5kIHBvZHMgKHdoaWNoIGt1YmVsZXQgd2VpZ2h0cyB3aXRoIHRoZSBpc29sYXRlZCBDUFUgY291bnQpIHJlY2VpdmUKIyBDUFUgdGltZSBwcm9wb3J0aW9uYWwgdG8gdGhlaXIgQ1BVIGNvdW50IHdoZW4gdGhleSBjb21wZXRlLgoKW1NsaWNlXQpDUFVXZWlnaHQ9MzkK
+          verification: {}
+        group: {}
+        mode: 420
+        path: /etc/systemd/system/machine.slice.d/10-cpubalance-cpu-weight.conf
+        user: {}
+      - contents:
           source: data:text/plain;charset=utf-8;base64,QkU9Ii1iIHNjaGVkX2RlYnVnIgo=
           verification: {}
         group: {}

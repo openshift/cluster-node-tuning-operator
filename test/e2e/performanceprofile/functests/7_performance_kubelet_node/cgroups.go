@@ -247,6 +247,32 @@ var _ = Describe("[performance] Cgroups and affinity", Ordered, Label(string(lab
 					assertCPUBalanceService(node)
 				}
 			})
+
+			It("housekeeping slices are weighted by the reserved CPU count", func() {
+				weight := fmt.Sprintf("CPUWeight=%d", cpuWeightForCPUs(reservedCPUSet.Size()))
+				for i := range workerRTNodes {
+					node := &workerRTNodes[i]
+					for unit, section := range map[string]string{
+						"init.scope":    "[Scope]",
+						"system.slice":  "[Slice]",
+						"machine.slice": "[Slice]",
+					} {
+						path := "/rootfs/etc/systemd/system/" + unit + ".d/10-cpubalance-cpu-weight.conf"
+						out, err := nodes.ExecCommand(ctx, node, []string{"cat", path})
+						Expect(err).NotTo(HaveOccurred(), "read %s on %s", path, node.Name)
+						Expect(string(out)).To(And(
+							ContainSubstring(section),
+							ContainSubstring(weight),
+						), "unexpected weight drop-in for %s on %s", unit, node.Name)
+					}
+					// kubelet weights kubepods.slice from node allocatable
+					// (the isolated count) on the same scale, so no drop-in
+					// is deployed for it.
+					path := "/rootfs/etc/systemd/system/kubepods.slice.d/10-cpubalance-cpu-weight.conf"
+					_, err := nodes.ExecCommand(ctx, node, []string{"cat", path})
+					Expect(err).To(HaveOccurred(), "no cpu weight drop-in may exist for kubepods.slice")
+				}
+			})
 		})
 	})
 
@@ -588,6 +614,24 @@ func expectedCPUBalanceAffinity(ctx context.Context, node *corev1.Node, reserved
 		return cpuset.CPUSet{}, err
 	}
 	return pool.Union(reserved).Intersection(schedulable), nil
+}
+
+// cpuWeightForCPUs mirrors the operator's conversion of a CPU count to a
+// cgroup v2 cpu.weight, which in turn mirrors kubelet's scale
+// (k8s.io/kubernetes/pkg/kubelet/cm): shares = count * 1024,
+// weight = 1 + (shares - 2) * 9999 / 262142, clamped to 1..10000.
+func cpuWeightForCPUs(count int) int64 {
+	const (
+		sharesPerCPU = 1024
+		minShares    = 2
+		maxShares    = 262144
+		maxWeight    = 10000
+	)
+	shares := max(int64(count)*sharesPerCPU, minShares)
+	if shares >= maxShares {
+		return maxWeight
+	}
+	return 1 + (shares-minShares)*9999/262142
 }
 
 // checkCpuCount check if the node has sufficient cpus
