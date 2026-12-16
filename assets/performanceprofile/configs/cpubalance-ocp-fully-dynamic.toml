@@ -26,11 +26,36 @@
 #     fresh, and one pass runs after every reconnection so the current
 #     containers are accounted for.
 #
-# Sinks: /ovs.slice (OVS daemons), system.slice (systemd services),
+# Sinks: ovs.slice (OVS daemons), system.slice (systemd services),
 # machine.slice (machined/libvirt/podman-style workloads) and
-# /init.scope (systemd itself). Pod cgroups live in the sibling
+# init.scope (systemd itself). Pod cgroups live in the sibling
 # kubepods.slice, so the exclusive sets kubelet writes for guaranteed
 # containers are never touched.
+#
+# Task affinity:
+#   * Nothing pins housekeeping tasks per-thread on these nodes. On a
+#     cpubalance profile the Node Tuning Operator adds no
+#     systemd.cpu_affinity= to the kernel command line, and TuneD's
+#     scheduler plugin leaves the managed slices below alone, pinning
+#     only the root-cgroup kernel threads (ksoftirqd and friends),
+#     once. Every housekeeping task is therefore request-less: it
+#     follows its cgroup's cpuset in both directions on any cgroup v2
+#     kernel — narrowing clamps it, widening releases it — which is
+#     why no affinity policy is configured anywhere below.
+#   * Applications that pin their own threads keep their pinning.
+#     OVS-DPDK's PMD threads pin themselves via pmd-cpu-mask, which
+#     the kernel ANDs with the slice mask, so their CPUs must stay
+#     *in* the shared pool for the pins to be honored; nothing here
+#     ever moves them.
+#   * The slices are written through the systemd plugin
+#     (SetUnitProperties, runtime AllowedCPUs) instead of a straight
+#     cgroupfs write: systemd applies the mask immediately, remembers
+#     it as a runtime property under /run, and re-applies that
+#     property whenever it re-creates a slice's cgroup — machined
+#     tearing down and rebuilding machine.slice, ovs.slice appearing
+#     with its service. A boot-time AllowedCPUs drop-in from the Node
+#     Tuning Operator holds the reserved set from the first moment of
+#     boot; the runtime property shadows it until the next reboot.
 #
 # Failure semantics (see README "The kubelet source" and OVN-K PR #7151,
 # "retain OVS affinity on pod resources query failures"):
@@ -48,18 +73,19 @@
 #   * Before kubelet has ever started, the unreachable API is not a
 #     failure but the no-kubelet state: kubelet_pods is empty and
 #     kubelet_reserved spans all online CPUs, so shared = all_scheduled.
-#     Boot widens housekeeping (masks and the affinity reset) to every
-#     CPU the root cgroup can schedule — correct while no pods exist —
-#     and the first pass after kubelet admits guaranteed pods (an NRI
-#     trigger or max_loop_time) narrows the pool again.
-#   * Applying the mask to a whole slice covers every task in the subtree —
-#     all threads of ovs-vswitchd/ovsdb-server, all services under
-#     system.slice, and anything spawned later — with no PID enumeration
-#     and no thread-list race. Children with their own cpuset.cpus keep
-#     only the intersection; if the intersection is empty the kernel falls
-#     back to the parent's mask (cgroup-v2 docs), so no child is ever
-#     starved — keep any AllowedCPUs= on units inside these slices a
-#     subset of the shared pool to preserve their meaning.
+#     Boot widens housekeeping to every CPU the root cgroup can
+#     schedule — correct while no pods exist — and the first pass after
+#     kubelet admits guaranteed pods (an NRI trigger or max_loop_time)
+#     narrows the pool again.
+#   * The mask of a slice covers every task in its subtree — all
+#     threads of ovs-vswitchd/ovsdb-server, all services under
+#     system.slice, and anything spawned later. Children with their own
+#     cpuset.cpus keep only the intersection; if the intersection is
+#     empty the kernel falls back to the parent's mask (cgroup-v2
+#     docs), so no child is ever starved — keep any AllowedCPUs= on
+#     units inside these slices a subset of the shared pool to
+#     preserve their meaning (kubelet.service keeps its reserved
+#     AllowedCPUs, which is the intended outcome).
 
 [run]
 # NRI triggers a pass the moment a pinned container is created, updated
@@ -73,6 +99,11 @@ max_loop_time = "30s"
 [cpu]
 all = "all"
 online = "online"
+
+[constants]
+# The OVS-DPDK CPUs, "none" unless the profile defines them; see the
+# `ovs` rule below for why they are added to the OVS slice.
+ovsdpdk = "none"
 
 [kubelet]
 socket = "/var/lib/kubelet/pod-resources/kubelet.sock"
@@ -101,6 +132,15 @@ socket = "/var/run/nri/nri.sock"
 # & binds tighter than + and -, hence the parentheses:
 # (online - kubelet_pods + kubelet_reserved) & all_scheduled.
 shared = "(online - kubelet_pods + kubelet_reserved) & all_scheduled"
+# The OVS slice spans the shared pool plus the DPDK CPUs: the PMD
+# threads pin to them, and the union keeps them inside the slice mask
+# by construction — before their partition exists, and even when a
+# valid partition removes them from all_scheduled (which would
+# otherwise strip them from `shared` and break the partition under a
+# cpubalance write). "none" unless the deployment adds them: the Node
+# Tuning Operator writes the profile's set into a higher-priority
+# drop-in file with [override] constants = true.
+ovs = "shared + ovsdpdk"
 
 # Root cgroup: cpuset.cpus.effective is every CPU schedulable outside
 # cpuset partitions. CPUs exclusively held by a partition disappear
@@ -112,56 +152,44 @@ name = "root"
 path = "/sys/fs/cgroup"
 read.cpus_effective = "all_scheduled"
 
-# OVS daemons (ovs-vswitchd, ovsdb-server) run in /ovs.slice. Writing the
-# slice's cpuset.cpus replaces OVN-K's per-thread sched_setaffinity loop
+# OVS daemons (ovs-vswitchd, ovsdb-server) run in ovs.slice. Writing the
+# slice's AllowedCPUs replaces OVN-K's per-thread sched_setaffinity loop
 # over /proc/<pid>/task: the kernel enforces the mask on every task in the
 # subtree at once, including threads created later.
 # DPDK note: PMD threads pin themselves via pmd-cpu-mask, which the kernel
 # ANDs with the slice mask — so PMD CPUs must stay *in* the mask (unlike
 # OVN-K, which subtracts them for ovs-vswitchd; with both daemons in one
-# slice that would leave PMDs with no CPUs at all).
-[[cgroup]]
+# slice that would leave PMDs with no CPUs at all). The `ovs` rule
+# guarantees that by adding the ovsdpdk constant to the shared pool, and
+# nothing here ever touches their per-thread affinity.
+[[systemd]]
 name = "ovs_slice"
-path = "/sys/fs/cgroup/ovs.slice"
-write.cpus = "shared"                # -> cpuset.cpus
-# Nodes without the performance-profile MachineConfig run OVS in
-# system.slice and have no /ovs.slice at all; optional keeps the one
-# config valid on both.
-optional = true
-# Clear any per-task affinity the daemons carry, so the slice mask
-# above is the only constraint on them (OVN-K's pinning used to set
-# it per thread).
-reset_affinity = "all"
+unit = "ovs.slice"
+write_var = "ovs"
 
 # systemd services: kubelet, CRI-O, sshd, ... all housekeeping.
 # kubelet.service with AllowedCPUs= (Node Tuning Operator) keeps only the
 # intersection with the shared pool — the reserved set, which is the
 # intended outcome.
-[[cgroup]]
+[[systemd]]
 name = "system_slice"
-path = "/sys/fs/cgroup/system.slice"
-write.cpus = "shared"                # -> cpuset.cpus
-# tuned pins every daemon to the reserved CPUs at boot (fork-inherited
-# from pid 1), which no cgroup mask can widen; the reset clears that
-# on every mask change, so housekeeping follows the shared pool.
-reset_affinity = "all"
+unit = "system.slice"
+write_var = "shared"
 
 # machined / libvirt / podman-style workloads and standalone CRI-O scopes.
 # Pod cgroups (kubepods.slice) are siblings, never children, so exclusive
 # pod CPUs are not affected.
-[[cgroup]]
+[[systemd]]
 name = "machine_slice"
-path = "/sys/fs/cgroup/machine.slice"
-write.cpus = "shared"                # -> cpuset.cpus
-reset_affinity = "all"
+unit = "machine.slice"
+write_var = "shared"
 
-# systemd itself (pid 1, alone in init.scope). tuned pins it to the
-# reserved CPUs at boot and every service fork inherits that mask, so
-# daemons started later are born narrow; resetting pid 1 makes them
-# born wide. The cpuset write then keeps systemd itself off dedicated
-# pod CPUs.
-[[cgroup]]
+# systemd itself (pid 1, alone in init.scope). Nothing pins pid 1 per
+# thread, so it — and every service forked from it, born request-less —
+# follows the scope's AllowedCPUs in both directions: wide while no
+# pods exist, narrowed once guaranteed pods pin CPUs, released again
+# when they go away.
+[[systemd]]
 name = "init_scope"
-path = "/sys/fs/cgroup/init.scope"
-write.cpus = "shared"                # -> cpuset.cpus
-reset_affinity = "all"
+unit = "init.scope"
+write_var = "shared"

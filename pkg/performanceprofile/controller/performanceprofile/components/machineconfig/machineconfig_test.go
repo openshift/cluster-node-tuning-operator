@@ -653,16 +653,28 @@ var _ = Describe("Machine Config cpubalance", func() {
 		const configPath = "/etc/cpubalance.d/cpubalance-ocp-fully-dynamic.toml"
 		const triggerPath = "/var/lib/ovn-ic/etc/enable_dynamic_cpu_affinity"
 		Expect(files).To(HaveKey("/etc/systemd/system/ovs.slice"))
+		ovsDropins := make(map[string]string, 3)
 		for _, service := range []string{"openvswitch", "ovsdb-server", "ovs-vswitchd"} {
-			Expect(files).To(HaveKey("/etc/systemd/system/" + service + ".service.d/01-use-ovs-slice.conf"))
+			path := "/etc/systemd/system/" + service + ".service.d/01-use-ovs-slice.conf"
+			Expect(files).To(HaveKey(path))
+			ovsDropins[path] = fileContents(files, path)
 		}
 		if !wantCPUBalance {
 			Expect(files).To(HaveKey(triggerPath))
 			Expect(files).NotTo(HaveKey(configPath))
 			Expect(units).NotTo(HaveKey("cpubalance.service"))
+			Expect(units).NotTo(HaveKey("cpubalance-first.service"))
 			Expect(units["ocp-tuned-one-shot.service"].Dropins).To(BeEmpty())
 			for _, dropin := range cpubalanceSliceDropinPaths() {
 				Expect(files).NotTo(HaveKey(dropin), "cpu weight drop-ins must not be deployed without cpubalance")
+			}
+			for _, dropin := range cpubalanceAllowedCPUDropinPaths() {
+				Expect(files).NotTo(HaveKey(dropin), "AllowedCPUs boot floors must not be deployed without cpubalance")
+			}
+			Expect(files).NotTo(HaveKey("/etc/systemd/system/cpubalance-first.service.d/01-use-ovs-slice.conf"))
+			for path, contents := range ovsDropins {
+				Expect(contents).NotTo(ContainSubstring("cpubalance-first.service"),
+					"OVS drop-in %s must not wait for cpubalance without the opt-in", path)
 			}
 			return
 		}
@@ -672,25 +684,47 @@ var _ = Describe("Machine Config cpubalance", func() {
 		config := files[configPath]
 		Expect(config.Mode).To(HaveValue(Equal(0644)))
 		Expect(config.Contents.Source).NotTo(BeNil())
-		encoded, ok := strings.CutPrefix(*config.Contents.Source, "data:text/plain;charset=utf-8;base64,")
-		Expect(ok).To(BeTrue())
-		content, err := base64.StdEncoding.DecodeString(encoded)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(string(content)).To(ContainSubstring(`shared = "(online - kubelet_pods + kubelet_reserved) & all_scheduled"`))
+		Expect(fileContents(files, configPath)).To(ContainSubstring(`shared = "(online - kubelet_pods + kubelet_reserved) & all_scheduled"`))
 
 		Expect(units).To(HaveKey("cpubalance.service"))
 		service := units["cpubalance.service"]
 		Expect(service.Enabled).To(HaveValue(BeTrue()))
-		Expect(service.Contents).To(HaveValue(And(
-			ContainSubstring("After=system.slice machine.slice ocp-tuned-one-shot.service\n"),
-			ContainSubstring("Before=kubelet.service\n"),
-			Not(ContainSubstring("Before=network.target")),
-			ContainSubstring("ExecReload=/bin/kill -HUP $MAINPID\n"),
+		Expect(service.Contents).To(BeNil(), "the RPM owns the daemon unit")
+		Expect(service.Dropins).To(ConsistOf(And(
+			HaveField("Name", Equal("01-cpubalance-node.conf")),
+			// Ordering only: the RPM unit starts the daemon right after
+			// the boot pass, before early TuneD; nothing to wait for.
+			HaveField("Contents", HaveValue(And(
+				ContainSubstring("Delegate=cpuset\n"),
+				Not(ContainSubstring("After=ocp-tuned-one-shot.service")),
+			))),
 		)))
+
+		// The RPM owns the boot pass too; only its OVS drop-in is generated.
+		Expect(units).NotTo(HaveKey("cpubalance-first.service"))
+		for path, contents := range ovsDropins {
+			Expect(contents).To(And(
+				ContainSubstring("Wants=cpubalance-first.service\n"),
+				ContainSubstring("After=cpubalance-first.service\n"),
+				ContainSubstring("Slice=ovs.slice\n"),
+			), "OVS drop-in %s must wait for the boot pass", path)
+		}
+		// The boot pass pulls ovs.slice so the write finds the cgroup.
+		firstPassSliceDropin := "/etc/systemd/system/cpubalance-first.service.d/01-use-ovs-slice.conf"
+		Expect(files).To(HaveKey(firstPassSliceDropin))
+		Expect(fileContents(files, firstPassSliceDropin)).To(And(
+			ContainSubstring("Wants=ovs.slice\n"),
+			ContainSubstring("After=ovs.slice\n"),
+		))
 		Expect(units).To(HaveKey("ocp-tuned-one-shot.service"))
 		Expect(units["ocp-tuned-one-shot.service"].Dropins).To(ConsistOf(And(
 			HaveField("Name", Equal("01-reload-cpubalance.conf")),
-			HaveField("Contents", HaveValue(ContainSubstring("ExecStartPost=-/usr/bin/systemctl --no-block try-reload-or-restart cpubalance.service\n"))),
+			HaveField("Contents", HaveValue(And(
+				ContainSubstring("Wants=cpubalance-first.service\n"),
+				ContainSubstring("After=cpubalance-first.service\n"),
+				Not(ContainSubstring("Requires=cpubalance-first.service")),
+				ContainSubstring("ExecStartPost=-/usr/bin/systemctl --no-block try-reload-or-restart cpubalance.service\n"),
+			))),
 		)))
 
 		// testutils.NewPerformanceProfile reserves "0-3" (4 CPUs): the
@@ -704,20 +738,103 @@ var _ = Describe("Machine Config cpubalance", func() {
 		} {
 			Expect(files).To(HaveKey(path))
 			Expect(files[path].Mode).To(HaveValue(Equal(0644)))
-			Expect(files[path].Contents.Source).NotTo(BeNil())
-			encoded, ok := strings.CutPrefix(*files[path].Contents.Source, "data:text/plain;charset=utf-8;base64,")
-			Expect(ok).To(BeTrue())
-			content, err := base64.StdEncoding.DecodeString(encoded)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(string(content)).To(ContainSubstring(want))
+			Expect(fileContents(files, path)).To(ContainSubstring(want))
 		}
 		Expect(files).NotTo(HaveKey("/etc/systemd/system/kubepods.slice.d/10-cpubalance-cpu-weight.conf"),
 			"kubelet derives the kubepods weight from node allocatable; no drop-in is needed")
+
+		// The same slices carry an AllowedCPUs boot floor: reserved
+		// until cpubalance's first pass, and re-applied by cpubalance's
+		// runtime property afterwards, never a stale value. user.slice
+		// keeps its floor: cpubalance does not manage it.
+		for path, want := range map[string]string{
+			"/etc/systemd/system/init.scope.d/10-cpubalance-allowed-cpus.conf":    "[Scope]\nAllowedCPUs=0-3\n",
+			"/etc/systemd/system/system.slice.d/10-cpubalance-allowed-cpus.conf":  "[Slice]\nAllowedCPUs=0-3\n",
+			"/etc/systemd/system/machine.slice.d/10-cpubalance-allowed-cpus.conf": "[Slice]\nAllowedCPUs=0-3\n",
+			"/etc/systemd/system/user.slice.d/10-cpubalance-allowed-cpus.conf":    "[Slice]\nAllowedCPUs=0-3\n",
+			"/etc/systemd/system/ovs.slice.d/10-cpubalance-allowed-cpus.conf":     "[Slice]\nAllowedCPUs=0-3\n",
+		} {
+			Expect(files).To(HaveKey(path))
+			Expect(files[path].Mode).To(HaveValue(Equal(0644)))
+			Expect(fileContents(files, path)).To(ContainSubstring(want))
+		}
+
+		// Without OVS-DPDK CPUs the ovsdpdk constant stays "none" in
+		// the main configuration; no override file is deployed.
+		Expect(files).NotTo(HaveKey("/etc/cpubalance.d/cpubalance-ovsdpdk.toml"))
 	},
 		Entry("with the exact opt-in", map[string]string{"cpubalance": "new"}, true),
 		Entry("with no annotation", nil, false),
 		Entry("with an unknown value", map[string]string{"cpubalance": "old"}, false),
 	)
+})
+
+var _ = Describe("Machine Config cpubalance mixed cpus", func() {
+	It("weights housekeeping by the reserved plus shared CPUs", func() {
+		profile := testutils.NewPerformanceProfile("test")
+		profile.Annotations = map[string]string{"cpubalance": "new"}
+		mixedCpus := true
+		profile.Spec.WorkloadHints = &performancev2.WorkloadHints{MixedCpus: &mixedCpus}
+		// testutils.NewPerformanceProfile reserves "0-3" and shares "8-9":
+		// 6 CPUs of expected occupancy, weight 235 on kubelet's
+		// cpu.weight scale (4 CPUs would be 157, the non-mixed weight).
+		mc, err := New(profile, &components.MachineConfigOptions{MixedCPUsEnabled: true})
+		Expect(err).NotTo(HaveOccurred())
+
+		var result igntypes.Config
+		Expect(json.Unmarshal(mc.Spec.Config.Raw, &result)).To(Succeed())
+		files := make(map[string]igntypes.File, len(result.Storage.Files))
+		for _, file := range result.Storage.Files {
+			files[file.Path] = file
+		}
+		for _, unit := range []string{"init.scope", "system.slice", "machine.slice"} {
+			path := "/etc/systemd/system/" + unit + ".d/10-cpubalance-cpu-weight.conf"
+			Expect(files).To(HaveKey(path))
+			Expect(fileContents(files, path)).To(ContainSubstring("CPUWeight=235\n"),
+				"housekeeping occupies reserved (0-3) plus shared (8-9) CPUs with mixed CPUs enabled")
+		}
+		// The boot floors stay reserved-only: they hold housekeeping
+		// from the first moment of boot, and the first cpubalance pass
+		// widens the pool (which includes the shared CPUs through the
+		// kubelet reservedSystemCPUs derivation).
+		Expect(fileContents(files, "/etc/systemd/system/system.slice.d/10-cpubalance-allowed-cpus.conf")).
+			To(ContainSubstring("[Slice]\nAllowedCPUs=0-3\n"))
+	})
+})
+
+var _ = Describe("Machine Config cpubalance ovs-dpdk", func() {
+	It("adds the DPDK CPUs to the OVS slice mask and boot floor", func() {
+		profile := testutils.NewPerformanceProfile("test")
+		profile.Annotations = map[string]string{"cpubalance": "new"}
+		ovsDpdkCPUs := performancev2.CPUSet("10-11")
+		profile.Spec.CPU.OvsDpdk = &ovsDpdkCPUs
+		mc, err := New(profile, nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		var result igntypes.Config
+		Expect(json.Unmarshal(mc.Spec.Config.Raw, &result)).To(Succeed())
+		files := make(map[string]igntypes.File, len(result.Storage.Files))
+		for _, file := range result.Storage.Files {
+			files[file.Path] = file
+		}
+
+		// The override file replaces the main configuration's "none"
+		// constant, so ovs = shared + ovsdpdk spans the PMD CPUs.
+		const overridePath = "/etc/cpubalance.d/cpubalance-ovsdpdk.toml"
+		Expect(files).To(HaveKey(overridePath))
+		override := fileContents(files, overridePath)
+		Expect(override).To(ContainSubstring("[override]\nconstants = true\n"))
+		Expect(override).To(ContainSubstring("ovsdpdk = \"10-11\"\n"))
+
+		// The OVS boot floor spans them too, so the fail-open path
+		// (the boot pass failing) still lets ovs-vswitchd pin its PMD
+		// threads; the other floors stay reserved-only.
+		ovsFloor := "/etc/systemd/system/ovs.slice.d/10-cpubalance-allowed-cpus.conf"
+		Expect(files).To(HaveKey(ovsFloor))
+		Expect(fileContents(files, ovsFloor)).To(ContainSubstring("[Slice]\nAllowedCPUs=0-3,10-11\n"))
+		Expect(fileContents(files, "/etc/systemd/system/system.slice.d/10-cpubalance-allowed-cpus.conf")).
+			To(ContainSubstring("[Slice]\nAllowedCPUs=0-3\n"))
+	})
 })
 
 func cpubalanceSliceDropinPaths() []string {
@@ -726,6 +843,28 @@ func cpubalanceSliceDropinPaths() []string {
 		"/etc/systemd/system/system.slice.d/10-cpubalance-cpu-weight.conf",
 		"/etc/systemd/system/machine.slice.d/10-cpubalance-cpu-weight.conf",
 	}
+}
+
+func cpubalanceAllowedCPUDropinPaths() []string {
+	return []string{
+		"/etc/systemd/system/init.scope.d/10-cpubalance-allowed-cpus.conf",
+		"/etc/systemd/system/system.slice.d/10-cpubalance-allowed-cpus.conf",
+		"/etc/systemd/system/machine.slice.d/10-cpubalance-allowed-cpus.conf",
+		"/etc/systemd/system/user.slice.d/10-cpubalance-allowed-cpus.conf",
+		"/etc/systemd/system/ovs.slice.d/10-cpubalance-allowed-cpus.conf",
+	}
+}
+
+// fileContents decodes an ignition file's data-URL contents.
+func fileContents(files map[string]igntypes.File, path string) string {
+	ExpectWithOffset(1, files).To(HaveKey(path))
+	source := files[path].Contents.Source
+	ExpectWithOffset(1, source).NotTo(BeNil())
+	encoded, ok := strings.CutPrefix(*source, "data:text/plain;charset=utf-8;base64,")
+	ExpectWithOffset(1, ok).To(BeTrue())
+	content, err := base64.StdEncoding.DecodeString(encoded)
+	ExpectWithOffset(1, err).NotTo(HaveOccurred())
+	return string(content)
 }
 
 var _ = DescribeTable("cpuWeightForCPUs", func(count int, want int64) {

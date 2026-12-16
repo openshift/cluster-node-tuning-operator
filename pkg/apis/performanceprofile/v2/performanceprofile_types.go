@@ -58,7 +58,8 @@ const PerformanceProfileCPULoadBalancingOvsDpdkAnnotation = "performance.openshi
 const (
 	// PerformanceProfileCPUBalanceAnnotation selects cpubalance instead of OVN-K's
 	// dynamic OVS pinning when set to "new". It requires cgroup v2 and the
-	// cpubalance RPM on the node. Other values leave the default behavior unchanged.
+	// cpubalance RPM that provides cpubalance-first.service on the node.
+	// Other values leave the default behavior unchanged.
 	PerformanceProfileCPUBalanceAnnotation = "cpubalance"
 	PerformanceProfileCPUBalanceNew        = "new"
 )
