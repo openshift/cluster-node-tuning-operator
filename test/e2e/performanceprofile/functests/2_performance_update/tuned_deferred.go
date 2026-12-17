@@ -87,7 +87,7 @@ var _ = Describe("Tuned Deferred tests of performance profile", Ordered, Label(s
 							return profile.Spec.Config.TunedProfile == "openshift-node-performance-performance"
 						}, 2*time.Minute, 10*time.Second).Should(BeTrue(), "Tuned profile deletion did not complete in time")
 					}
-					tuned, err = createTunedObject(tc.DeferMode, tc.KernelSHMMNI, name)
+					tuned, err = createTunedObject(tc.DeferMode, tc.KernelSHMMNI, name, "")
 					Expect(err).NotTo(HaveOccurred())
 
 				} else {
@@ -228,8 +228,12 @@ func getTunedProfile(tunedName string) *tunedv1.Tuned {
 	return matchedTuned
 }
 
-func createTunedObject(deferMode string, KernelSHMMNI string, name string) (*tunedv1.Tuned, error) {
+func createTunedObject(deferMode string, KernelSHMMNI string, name string, parentTunedProfile string) (*tunedv1.Tuned, error) {
 	GinkgoHelper()
+
+	if parentTunedProfile == "" {
+		parentTunedProfile = "openshift-node-performance-performance"
+	}
 
 	tunedName := name
 	ns := components.NamespaceNodeTuningOperator
@@ -237,10 +241,10 @@ func createTunedObject(deferMode string, KernelSHMMNI string, name string) (*tun
 	data := fmt.Sprintf(`
 	[main]
 	summary=Configuration changes profile inherited from performance created tuned
-	include=openshift-node-performance-performance
+	include=%s
 	[sysctl]
 	kernel.shmmni=%s
-	`, KernelSHMMNI)
+	`, parentTunedProfile, KernelSHMMNI)
 
 	// Create a Tuned object
 	tuned := &tunedv1.Tuned{
