@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/openshift/cluster-node-tuning-operator/test/e2e/performanceprofile/functests/utils/bugzilla"
 	"github.com/openshift/cluster-node-tuning-operator/test/e2e/performanceprofile/functests/utils/jira"
@@ -69,8 +70,36 @@ func knownIssueIsFixedByStatus(status string) bool {
 	return lowStatus == "verified" || lowStatus == "done" || lowStatus == "closed"
 }
 
+func knownIssueResolutionIsNotFixed(resolution string) bool {
+	normalized := strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return unicode.ToLower(r)
+		}
+		return -1
+	}, resolution)
+	switch normalized {
+	case "wontfix", "wontdo", "cantdo", "declined":
+		return true
+	default:
+		return false
+	}
+}
+
+func knownIssueJiraShouldSkip(status, resolution string) bool {
+	if status == "" {
+		return false
+	}
+	if !knownIssueIsFixedByStatus(status) {
+		return true
+	}
+	if strings.EqualFold(status, "closed") {
+		return knownIssueResolutionIsNotFixed(resolution)
+	}
+	return false
+}
+
 // Check status of an issue in Jira and skip the test when the issue
-// is not yet resolved (Verified or Closed)
+// is not yet resolved, or when it was resolved as won't fix.
 func KnownIssueJira(key string) {
 	val, ok := os.LookupEnv(SkipBzChecksEnvVar)
 	if ok && val != "" {
@@ -86,10 +115,15 @@ func KnownIssueJira(key string) {
 
 	if response.Fields.Status.Name == "" {
 		testlog.Infof(fmt.Sprintf("Test is linked to an unknown Jira issue %s", key))
-	} else if !knownIssueIsFixedByStatus(response.Fields.Status.Name) {
-		Skip(fmt.Sprintf("Test skipped as it is linked to a known Jira issue %s - %s", response.Key, response.Fields.Summary))
+	} else if knownIssueJiraShouldSkip(response.Fields.Status.Name, response.Fields.Resolution.Name) {
+		details := fmt.Sprintf("status: %s", response.Fields.Status.Name)
+		if response.Fields.Resolution.Name != "" {
+			details = fmt.Sprintf("%s, resolution: %s", details, response.Fields.Resolution.Name)
+		}
+		Skip(fmt.Sprintf("Test skipped as it is linked to a known Jira issue %s - %s (%s)",
+			response.Key, response.Fields.Summary, details))
 	} else {
-		testlog.Infof(fmt.Sprintf("Test is linked to a closed Jira issue %s - %s", response.Key, response.Fields.Summary))
+		testlog.Infof(fmt.Sprintf("Test is linked to a resolved Jira issue %s - %s", response.Key, response.Fields.Summary))
 	}
 }
 

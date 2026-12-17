@@ -22,9 +22,14 @@ type JiraIssueStatusResponseFieldsStatus = struct {
 	Name string `json:"name"`
 }
 
+type JiraIssueStatusResponseFieldsResolution = struct {
+	Name string `json:"name"`
+}
+
 type JiraIssueStatusResponseFields = struct {
-	Status  JiraIssueStatusResponseFieldsStatus `json:"status"`
-	Summary string                              `json:"summary"`
+	Status     JiraIssueStatusResponseFieldsStatus     `json:"status"`
+	Resolution JiraIssueStatusResponseFieldsResolution `json:"resolution"`
+	Summary    string                                  `json:"summary"`
 }
 
 type JiraIssueStatusResponse = struct {
@@ -34,7 +39,7 @@ type JiraIssueStatusResponse = struct {
 
 func RetrieveJiraStatus(key string) (*JiraIssueStatusResponse, error) {
 	local_params := url.Values{}
-	local_params.Set("fields", "summary,status")
+	local_params.Set("fields", "summary,status,resolution")
 	fullUrl := JIRA_BASE_URL + "/rest/api/2/issue/" + key + "?" + local_params.Encode()
 	jiraResponse := JiraIssueStatusResponse{}
 	for retryCount := 0; retryCount <= MAX_RETRIES; retryCount++ {
