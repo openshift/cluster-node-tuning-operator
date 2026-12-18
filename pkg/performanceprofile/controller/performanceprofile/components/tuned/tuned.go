@@ -38,6 +38,7 @@ const (
 	templateReservedCpuList                 = "ReservedCpuList"
 	templatePerformanceProfileName          = "PerformanceProfileName"
 	templateIrqAffinityCpus                 = "IrqAffinityCpus"
+	templateCPUBalance                      = "CPUBalance"
 )
 
 func new(name string, profiles []tunedv1.TunedProfile, recommends []tunedv1.TunedRecommend) *tunedv1.Tuned {
@@ -62,6 +63,12 @@ func NewNodePerformance(profile *performancev2.PerformanceProfile) (*tunedv1.Tun
 	templateArgs := make(map[string]interface{})
 
 	templateArgs[templatePerformanceProfileName] = profile.Name
+	// With cpubalance enabled, the profile must not pin anything
+	// per-thread: request-less tasks follow their cgroup's cpuset in
+	// both directions, which is what cpubalance's model needs.
+	if profilecomponent.IsCPUBalanceEnabled(profile) {
+		templateArgs[templateCPUBalance] = "true"
+	}
 
 	if profile.Spec.CPU.Isolated != nil {
 		isolatedSet, err := cpuset.Parse(string(*profile.Spec.CPU.Isolated))

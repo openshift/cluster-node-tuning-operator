@@ -164,6 +164,11 @@ func IsCPULoadBalancingDisabledForOvsDpdk(profile *performancev2.PerformanceProf
 	return strings.EqualFold(v, "disable")
 }
 
+// IsCPUBalanceEnabled reports whether the profile opts in to cpubalance.
+func IsCPUBalanceEnabled(profile *performancev2.PerformanceProfile) bool {
+	return profile != nil && profile.Annotations[performancev2.PerformanceProfileCPUBalanceAnnotation] == performancev2.PerformanceProfileCPUBalanceNew
+}
+
 // SetMissingOptions populates derived Options fields from the profile spec.
 func SetMissingOptions(profile *performancev2.PerformanceProfile, opts *components.Options) {
 	opts.MachineConfig.MixedCPUsEnabled = opts.MixedCPUsFeatureGateEnabled && IsMixedCPUsEnabled(profile)

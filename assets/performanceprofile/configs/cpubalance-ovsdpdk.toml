@@ -1,0 +1,10 @@
+# Managed by the Node Tuning Operator. Do not edit.
+#
+# The profile's OVS-DPDK CPUs for the OVS slice: the main cpubalance
+# configuration computes ovs = shared + ovsdpdk with ovsdpdk defaulting
+# to "none". This file sorts after it, so its constant wins.
+[override]
+constants = true
+
+[constants]
+ovsdpdk = "{{ .OvsDpdkCpus }}"

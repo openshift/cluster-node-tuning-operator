@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"text/template"
 
 	assets "github.com/openshift/cluster-node-tuning-operator/assets/performanceprofile"
@@ -76,6 +77,28 @@ const (
 	ovsDynamicPinningTriggerFile     = "ovs-enable-dynamic-cpu-affinity"
 	ovsDynamicPinningTriggerHostFile = "/var/lib/ovn-ic/etc/enable_dynamic_cpu_affinity"
 
+	cpubalanceConfigDir  = "/etc/cpubalance.d"
+	cpubalanceConfigFile = "cpubalance-ocp-fully-dynamic.toml"
+	// Sorts after cpubalanceConfigFile, so it overrides its constant.
+	cpubalanceOvsDpdkFile   = "cpubalance-ovsdpdk.toml"
+	cpubalanceService       = "cpubalance.service"
+	cpubalanceFirstService  = "cpubalance-first.service"
+	cpubalanceNodeDropin    = "01-cpubalance-node.conf"
+	cpubalanceReloadDropin  = "01-reload-cpubalance.conf"
+	cpubalanceCPUDropinName = "10-cpubalance-cpu-weight.conf"
+	// The boot-floor and slice-creation drop-ins sort after the weight
+	// one but only set unrelated keys.
+	cpubalanceAllowedCPUDropinName = "10-cpubalance-allowed-cpus.conf"
+
+	// The CPU weight scale kubelet applies to the kubepods cgroup: a CPU
+	// count becomes CFS shares (count * 1024) which become a cgroup v2
+	// cpu.weight through 1 + (shares - 2) * 9999 / 262142
+	// (k8s.io/kubernetes/pkg/kubelet/cm MilliCPUToShares and getCPUWeight).
+	cpuSharesPerCPU = 1024
+	minCPUShares    = 2
+	maxCPUShares    = 262144
+	maxCPUWeight    = 10000
+
 	ovsDpdkCPUsConfigure = "ovs-dpdk-cpus-configure"
 
 	cpusetConfigure = "cpuset-configure"
@@ -128,12 +151,24 @@ const (
 	templateMinInjectedGOMAXPROCS    = "MinInjectedGOMAXPROCS"
 	templateOvsDpdkCpus              = "OvsDpdkCpus"
 	templatePartitionType            = "PartitionType"
+	templateSection                  = "Section"
+	templateCPUWeight                = "CPUWeight"
 )
 
 const crioMinGOMAXPROCS = 4
 
 // New returns new machine configuration object for performance sensitive workloads
 func New(profile *performancev2.PerformanceProfile, opts *components.MachineConfigOptions) (*machineconfigv1.MachineConfig, error) {
+	if profile == nil {
+		return nil, fmt.Errorf("performance profile is required")
+	}
+	if profile.Spec.CPU == nil {
+		return nil, fmt.Errorf("performance profile %q requires spec.cpu", profile.Name)
+	}
+	if opts == nil {
+		opts = &components.MachineConfigOptions{}
+	}
+
 	name := GetMachineConfigName(profile.Name)
 	mc := &machineconfigv1.MachineConfig{
 		TypeMeta: metav1.TypeMeta{
@@ -186,6 +221,7 @@ func GetMachineConfigName(profileName string) string {
 }
 
 func getIgnitionConfig(profile *performancev2.PerformanceProfile, opts *components.MachineConfigOptions) (*igntypes.Config, error) {
+	cpuBalanceEnabled := profilecomponent.IsCPUBalanceEnabled(profile)
 	var scripts []string
 	ignitionConfig := &igntypes.Config{
 		Ignition: igntypes.Ignition{
@@ -370,16 +406,18 @@ func getIgnitionConfig(profile *performancev2.PerformanceProfile, opts *componen
 	})
 
 	// add ocp-tuned-one-shot service
-	ocpTunedOneShotServiceByteContent, err := assets.Configs.ReadFile(filepath.Join("configs", systemdServiceTunedOneShot))
+	tunedOneShot, err := embeddedEnabledUnit(systemdServiceTunedOneShot)
 	if err != nil {
 		return nil, err
 	}
-	ocpTunedOneShotServiceContent := string(ocpTunedOneShotServiceByteContent)
-	ignitionConfig.Systemd.Units = append(ignitionConfig.Systemd.Units, igntypes.Unit{
-		Contents: &ocpTunedOneShotServiceContent,
-		Enabled:  ptr.To(true),
-		Name:     systemdServiceTunedOneShot,
-	})
+	if cpuBalanceEnabled {
+		content, err := assets.Configs.ReadFile(filepath.Join("configs", cpubalanceReloadDropin))
+		if err != nil {
+			return nil, fmt.Errorf("read cpubalance reload drop-in: %w", err)
+		}
+		tunedOneShot.Dropins = []igntypes.Dropin{{Name: cpubalanceReloadDropin, Contents: ptr.To(string(content))}}
+	}
+	ignitionConfig.Systemd.Units = append(ignitionConfig.Systemd.Units, tunedOneShot)
 
 	if ok, ovsSliceName := MoveOvsIntoOwnSlice(); ok {
 		// Create the OVS slice that will lift the cpu restrictions for better kernel networking performance
@@ -400,23 +438,118 @@ func getIgnitionConfig(profile *performancev2.PerformanceProfile, opts *componen
 		if err != nil {
 			return nil, err
 		}
+		// With cpubalance managing the CPU masks, OVS must wait for its
+		// boot pass: the slice's mask needs to be in place before
+		// ovs-vswitchd pins its PMD threads. Wants, not Requires: a
+		// failed pass must not keep OVS from starting.
+		if cpuBalanceEnabled {
+			serviceOvsSlice = withCPUBalanceBootPass(serviceOvsSlice)
+		}
 
 		addContent(ignitionConfig, serviceOvsSlice, "/etc/systemd/system/openvswitch.service.d/"+templateOvsSliceUsageFile, &ovsMode)
 		addContent(ignitionConfig, serviceOvsSlice, "/etc/systemd/system/ovsdb-server.service.d/"+templateOvsSliceUsageFile, &ovsMode)
 
 		if opts.OvsDpdkCPUs != "" {
-			vswitchdDropin := fmt.Sprintf("[Service]\nSlice=%s\nDelegate=cpuset cpu pids\nEnvironment=OVS_DPDK_CPUS=%s\n", ovsSliceName, opts.OvsDpdkCPUs)
-			addContent(ignitionConfig, []byte(vswitchdDropin), "/etc/systemd/system/ovs-vswitchd.service.d/"+templateOvsSliceUsageFile, &ovsMode)
+			vswitchdDropin := []byte(fmt.Sprintf("[Service]\nSlice=%s\nDelegate=cpuset cpu pids\nEnvironment=OVS_DPDK_CPUS=%s\n", ovsSliceName, opts.OvsDpdkCPUs))
+			if cpuBalanceEnabled {
+				vswitchdDropin = withCPUBalanceBootPass(vswitchdDropin)
+			}
+			addContent(ignitionConfig, vswitchdDropin, "/etc/systemd/system/ovs-vswitchd.service.d/"+templateOvsSliceUsageFile, &ovsMode)
 		} else {
 			addContent(ignitionConfig, serviceOvsSlice, "/etc/systemd/system/ovs-vswitchd.service.d/"+templateOvsSliceUsageFile, &ovsMode)
 		}
 
-		// Tell OVN-K to enable dynamic cpu pinning
-		content, err := getTemplatedOvsFile(assets.Configs, filepath.Join("configs", ovsDynamicPinningTriggerFile), ovsSliceName)
+		// Only one mechanism may manage OVS affinity.
+		if !cpuBalanceEnabled {
+			content, err := getTemplatedOvsFile(assets.Configs, filepath.Join("configs", ovsDynamicPinningTriggerFile), ovsSliceName)
+			if err != nil {
+				return nil, err
+			}
+			addContent(ignitionConfig, content, ovsDynamicPinningTriggerHostFile, &ovsMode)
+		}
+	}
+
+	if cpuBalanceEnabled {
+		content, err := assets.Configs.ReadFile(filepath.Join("configs", cpubalanceConfigFile))
+		if err != nil {
+			return nil, fmt.Errorf("read cpubalance configuration: %w", err)
+		}
+		addContent(ignitionConfig, content, filepath.Join(cpubalanceConfigDir, cpubalanceConfigFile), ptr.To(0644))
+
+		// The OVS-DPDK CPUs for the OVS slice: the main configuration
+		// computes ovs = shared + ovsdpdk with ovsdpdk defaulting to
+		// "none". This file sorts after it and replaces the constant,
+		// so the PMD CPUs stay inside the slice mask by construction —
+		// before their partition exists, and even when a valid
+		// partition removes them from all_scheduled.
+		if profile.Spec.CPU.OvsDpdk != nil && *profile.Spec.CPU.OvsDpdk != "" {
+			ovsDpdkContent, err := renderTemplatedFile(assets.Configs, filepath.Join("configs", cpubalanceOvsDpdkFile), map[string]string{
+				templateOvsDpdkCpus: string(*profile.Spec.CPU.OvsDpdk),
+			})
+			if err != nil {
+				return nil, fmt.Errorf("read cpubalance ovs-dpdk configuration: %w", err)
+			}
+			addContent(ignitionConfig, ovsDpdkContent,
+				filepath.Join(cpubalanceConfigDir, cpubalanceOvsDpdkFile), ptr.To(0644))
+		}
+
+		content, err = assets.Configs.ReadFile(filepath.Join("configs", cpubalanceNodeDropin))
+		if err != nil {
+			return nil, fmt.Errorf("read cpubalance node drop-in: %w", err)
+		}
+		// The RPM owns both units and the daemon pulls in the boot pass.
+		// Ignition enables the daemon and adds only the node-specific settings.
+		ignitionConfig.Systemd.Units = append(ignitionConfig.Systemd.Units, igntypes.Unit{
+			Name:    cpubalanceService,
+			Enabled: ptr.To(true),
+			Dropins: []igntypes.Dropin{{Name: cpubalanceNodeDropin, Contents: ptr.To(string(content))}},
+		})
+
+		// cpubalance lets housekeeping services and pods share the same CPUs,
+		// so weight the housekeeping slices by the CPU count housekeeping is
+		// expected to occupy, on the same scale kubelet uses to weight
+		// kubepods with the isolated count (node allocatable). Without this,
+		// the systemd default weight of 100 has system services compete
+		// against the much higher weight kubelet gives kubepods.
+		dropins, err := getCPUBalanceSliceDropins(profile, opts)
 		if err != nil {
 			return nil, err
 		}
-		addContent(ignitionConfig, content, ovsDynamicPinningTriggerHostFile, &ovsMode)
+
+		// The AllowedCPUs boot floor for the same slices: it holds
+		// housekeeping on the reserved CPUs from the first moment of
+		// boot until cpubalance's first pass takes over, and returns
+		// only after a reboot, before the daemon runs again. cpubalance
+		// writes over it with a runtime property, which shadows the
+		// drop-in and survives slice re-creation.
+		allowedCPUs, err := getCPUBalanceAllowedCPUsDropins(profile)
+		if err != nil {
+			return nil, err
+		}
+		dropins = append(dropins, allowedCPUs...)
+
+		for _, dropin := range dropins {
+			addContent(ignitionConfig, []byte(dropin.contents), dropin.path, ptr.To(0644))
+		}
+
+		// The boot pass writes the slices through systemd, which loads
+		// a unit on demand; pulling ovs.slice in here also makes sure
+		// the cgroup exists before the first pass, so the mask lands
+		// before OVS starts and pins its PMD threads.
+		if ok, ovsSliceName := MoveOvsIntoOwnSlice(); ok {
+			content := fmt.Sprintf(`# Managed by the Node Tuning Operator. Do not edit.
+#
+# cpubalance's boot pass writes %s's AllowedCPUs through systemd; pulling
+# the slice in here (Wants + After) creates the cgroup before that pass
+# runs, so the mask is in place before the OVS services pin their
+# threads.
+[Unit]
+Wants=%s
+After=%s
+`, ovsSliceName, ovsSliceName, ovsSliceName)
+			addContent(ignitionConfig, []byte(content),
+				filepath.Join("/etc/systemd/system", cpubalanceFirstService+".d", templateOvsSliceUsageFile), ptr.To(0644))
+		}
 	}
 
 	if opts.OvsDpdkCPUs != "" {
@@ -488,6 +621,174 @@ func getSystemdEnvironment(key string, value string) string {
 
 func getSystemdService(serviceName string) string {
 	return fmt.Sprintf("%s.service", serviceName)
+}
+
+func embeddedEnabledUnit(name string) (igntypes.Unit, error) {
+	content, err := assets.Configs.ReadFile(filepath.Join("configs", name))
+	if err != nil {
+		return igntypes.Unit{}, fmt.Errorf("read unit %s: %w", name, err)
+	}
+	return igntypes.Unit{Name: name, Enabled: ptr.To(true), Contents: ptr.To(string(content))}, nil
+}
+
+// cpuWeightForCPUs converts a CPU count to a cgroup v2 cpu.weight on kubelet's
+// scale, so the weights below stay comparable to the kubepods weight kubelet
+// derives from node allocatable.
+func cpuWeightForCPUs(count int) int64 {
+	shares := max(int64(count)*cpuSharesPerCPU, minCPUShares)
+	if shares >= maxCPUShares {
+		return maxCPUWeight
+	}
+	return 1 + (shares-minCPUShares)*9999/262142
+}
+
+// sliceDropin is a systemd drop-in file deployed at a fixed path.
+type sliceDropin struct {
+	path     string
+	contents string
+}
+
+// getCPUBalanceSliceDropins returns drop-ins that weight the housekeeping
+// cgroups cpubalance lets mix with pods on the same CPUs, proportionally to
+// the CPU count housekeeping is expected to occupy: the reserved set, plus
+// the mixed-cpus shared set when enabled (kubelet excludes those from pod
+// allocatable, so housekeeping and the cpu-shared.crio.io containers share
+// them). kubelet already weights kubepods.slice with the isolated CPU count
+// (node allocatable) on the same scale, so both sides get CPU time
+// proportional to the CPUs they are expected to occupy when they compete.
+func getCPUBalanceSliceDropins(profile *performancev2.PerformanceProfile, opts *components.MachineConfigOptions) ([]sliceDropin, error) {
+	if profile.Spec.CPU.Reserved == nil {
+		return nil, fmt.Errorf("performance profile %q requires spec.cpu.reserved", profile.Name)
+	}
+	reserved, err := cpuset.Parse(string(*profile.Spec.CPU.Reserved))
+	if err != nil {
+		return nil, fmt.Errorf("parse reserved CPUs %q: %w", string(*profile.Spec.CPU.Reserved), err)
+	}
+	expected := reserved
+	if opts.MixedCPUsEnabled {
+		if profile.Spec.CPU.Shared == nil {
+			return nil, fmt.Errorf("performance profile %q requires spec.cpu.shared when mixed CPUs are enabled", profile.Name)
+		}
+		shared, err := cpuset.Parse(string(*profile.Spec.CPU.Shared))
+		if err != nil {
+			return nil, fmt.Errorf("parse shared CPUs %q: %w", string(*profile.Spec.CPU.Shared), err)
+		}
+		expected = expected.Union(shared)
+	}
+
+	// init.scope is a scope unit, the rest are slices. kubepods.slice is
+	// deliberately absent: kubelet already weights it with the isolated CPU
+	// count, derived from node allocatable, on this same scale.
+	weighted := []struct {
+		unit    string
+		section string
+	}{
+		{unit: "init.scope", section: "Scope"},
+		{unit: "system.slice", section: "Slice"},
+		{unit: "machine.slice", section: "Slice"},
+	}
+	weight := strconv.FormatInt(cpuWeightForCPUs(expected.Size()), 10)
+
+	dropins := make([]sliceDropin, 0, len(weighted))
+	for _, w := range weighted {
+		content, err := renderTemplatedFile(assets.Configs, filepath.Join("configs", cpubalanceCPUDropinName), map[string]string{
+			templateSection:   w.section,
+			templateCPUWeight: weight,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("render cpubalance cpu weight drop-in: %w", err)
+		}
+		dropins = append(dropins, sliceDropin{
+			path:     "/etc/systemd/system/" + w.unit + ".d/" + cpubalanceCPUDropinName,
+			contents: string(content),
+		})
+	}
+	return dropins, nil
+}
+
+// getCPUBalanceAllowedCPUsDropins returns AllowedCPUs boot floors for the
+// slices cpubalance manages: the profile's reserved CPUs hold housekeeping
+// from the first moment of boot until cpubalance's first pass replaces
+// them with the computed shared pool. cpubalance writes over the floor
+// through systemd as a runtime property, which shadows these drop-ins
+// until reboot and is what systemd re-applies when it re-creates a
+// slice's cgroup — so the floor only ever shows up before the daemon
+// has run, never instead of its last written mask.
+func getCPUBalanceAllowedCPUsDropins(profile *performancev2.PerformanceProfile) ([]sliceDropin, error) {
+	if profile.Spec.CPU.Reserved == nil {
+		return nil, fmt.Errorf("performance profile %q requires spec.cpu.reserved", profile.Name)
+	}
+	reserved, err := cpuset.Parse(string(*profile.Spec.CPU.Reserved))
+	if err != nil {
+		return nil, fmt.Errorf("parse reserved CPUs %q: %w", string(*profile.Spec.CPU.Reserved), err)
+	}
+
+	targets := []struct {
+		unit    string
+		section string
+		allowed cpuset.CPUSet
+	}{
+		{unit: "init.scope", section: "Scope", allowed: reserved},
+		{unit: "system.slice", section: "Slice", allowed: reserved},
+		{unit: "machine.slice", section: "Slice", allowed: reserved},
+		// cpubalance does not manage user.slice, so its floor is
+		// permanent: anything that does land there (a debug session)
+		// stays on the reserved CPUs, off pod CPUs.
+		{unit: "user.slice", section: "Slice", allowed: reserved},
+	}
+	if _, ovsSlice := MoveOvsIntoOwnSlice(); ovsSlice != "" {
+		// The OVS floor spans the DPDK CPUs too: ovs-vswitchd pins its
+		// PMD threads to them as soon as it starts, so even the
+		// fail-open path (the boot pass failing and leaving this floor
+		// in charge) must let them.
+		ovsAllowed := reserved
+		if profile.Spec.CPU.OvsDpdk != nil && *profile.Spec.CPU.OvsDpdk != "" {
+			ovsDpdk, err := cpuset.Parse(string(*profile.Spec.CPU.OvsDpdk))
+			if err != nil {
+				return nil, fmt.Errorf("parse ovsDpdk CPUs %q: %w", string(*profile.Spec.CPU.OvsDpdk), err)
+			}
+			ovsAllowed = ovsAllowed.Union(ovsDpdk)
+		}
+		targets = append(targets, struct {
+			unit    string
+			section string
+			allowed cpuset.CPUSet
+		}{unit: ovsSlice, section: "Slice", allowed: ovsAllowed})
+	}
+
+	dropins := make([]sliceDropin, 0, len(targets))
+	for _, target := range targets {
+		var contents strings.Builder
+		fmt.Fprintln(&contents, "# Managed by the Node Tuning Operator. Do not edit.")
+		fmt.Fprintln(&contents, "#")
+		fmt.Fprintln(&contents, "# The boot floor for cpubalance: housekeeping starts on the reserved")
+		fmt.Fprintln(&contents, "# CPUs and the first cpubalance pass replaces this with the computed")
+		fmt.Fprintln(&contents, "# shared pool (SetUnitProperties runtime AllowedCPUs, which also survives")
+		fmt.Fprintln(&contents, "# slice re-creation). The floor returns only after a reboot, before the")
+		fmt.Fprintln(&contents, "# daemon runs. Nothing pins tasks per-thread on these nodes, so tasks")
+		fmt.Fprintln(&contents, "# follow this mask and the later one in both directions.")
+		if target.unit == "user.slice" {
+			fmt.Fprintln(&contents, "# cpubalance does not manage this slice, so the floor stays;")
+			fmt.Fprintln(&contents, "# anything landing here stays on the reserved CPUs.")
+		}
+		fmt.Fprintln(&contents, "")
+		fmt.Fprintf(&contents, "[%s]\n", target.section)
+		fmt.Fprintf(&contents, "AllowedCPUs=%s\n", target.allowed.String())
+		dropins = append(dropins, sliceDropin{
+			path:     "/etc/systemd/system/" + target.unit + ".d/" + cpubalanceAllowedCPUDropinName,
+			contents: contents.String(),
+		})
+	}
+	return dropins, nil
+}
+
+// withCPUBalanceBootPass prepends the cpubalance boot-pass dependency to
+// an OVS service drop-in: with cpubalance managing the CPU masks, OVS
+// waits for its first pass so the slice mask is in place before
+// ovs-vswitchd pins its PMD threads. Wants, not Requires: a failed pass
+// must not keep OVS from starting.
+func withCPUBalanceBootPass(dropin []byte) []byte {
+	return append([]byte(fmt.Sprintf("[Unit]\nWants=%s\nAfter=%s\n\n", cpubalanceFirstService, cpubalanceFirstService)), dropin...)
 }
 
 func getSystemdContent(options []*unit.UnitOption) (string, error) {
@@ -696,6 +997,9 @@ func renderCrioConfigSnippet(profile *performancev2.PerformanceProfile, src stri
 	}
 
 	if opts.MixedCPUsEnabled {
+		if profile.Spec.CPU.Shared == nil {
+			return nil, fmt.Errorf("performance profile %q requires spec.cpu.shared when mixed CPUs are enabled", profile.Name)
+		}
 		templateArgs[templateSharedCpus] = string(*profile.Spec.CPU.Shared)
 		templateArgs[templateCrioSharedCPUsAnnotation] = "cpu-shared.crio.io"
 	}

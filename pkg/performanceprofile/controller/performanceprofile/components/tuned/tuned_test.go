@@ -27,7 +27,8 @@ var (
 	cmdlineAmdHighPowerConsumption   = "processor.max_cstate=1"
 	cmdlineAmdPstateAutomatic        = "amd_pstate=guided"
 	cmdlineAmdPstatePassive          = "amd_pstate=passive"
-	cmdlineCPUsPartitioning          = "+nohz=on rcu_nocbs=${isolated_cores} tuned.non_isolcpus=${not_isolated_cpumask} systemd.cpu_affinity=${not_isolated_cores_expanded}"
+	cmdlineCPUsPartitioning          = "+nohz=on rcu_nocbs=${isolated_cores} tuned.non_isolcpus=${not_isolated_cpumask}"
+	cmdlineCPUPartAffinity           = "+systemd.cpu_affinity=${not_isolated_cores_expanded}"
 	cmdlineDummy2MHugePages          = "+ default_hugepagesz=1G   hugepagesz=1G hugepages=4 hugepagesz=2M hugepages=0"
 	cmdlineHugepages                 = "+ default_hugepagesz=1G   hugepagesz=1G hugepages=4"
 	cmdlineIdlePoll                  = "idle=poll"
@@ -107,9 +108,18 @@ var _ = Describe("Tuned", func() {
 
 			schedulerSection, err := tunedData.GetSection("scheduler")
 			Expect(err).ToNot(HaveOccurred())
-			Expect(schedulerSection.Key("group.ksoftirqd").String()).To(Equal("0:f:11:*:ksoftirqd.*"))
-			Expect(schedulerSection.Key("group.rcuc").String()).To(Equal("0:f:11:*:rcuc.*"))
-			Expect(schedulerSection.Key("group.ktimers").String()).To(Equal("0:f:11:*:ktimers.*"))
+			Expect(schedulerSection.Key("group.ksoftirqd").String()).To(Equal(`0:f:11:*:\[ksoftirqd.*`))
+			Expect(schedulerSection.Key("group.rcuc").String()).To(Equal(`0:f:11:*:\[rcuc.*`))
+			Expect(schedulerSection.Key("group.ktimers").String()).To(Equal(`0:f:11:*:\[ktimers.*`))
+			// Without cpubalance only kubepods is blacklisted: TuneD
+			// manages everything else. The ($|/) anchor covers the
+			// slice itself and its children; the raw profile is
+			// asserted because the ini parser truncates at the ';'.
+			tuned, err := NewNodePerformance(profile)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(*tuned.Spec.Profile[0].Data).To(ContainSubstring(
+				"cgroup_ps_blacklist=/kubepods\\.slice($|/)\n"),
+				"kubepods must be blacklisted even without cpubalance")
 
 			sysctlSection, err := tunedData.GetSection("sysctl")
 			Expect(err).ToNot(HaveOccurred())
@@ -119,6 +129,7 @@ var _ = Describe("Tuned", func() {
 			bootLoaderSection, err := tunedData.GetSection("bootloader")
 			Expect(err).ToNot(HaveOccurred())
 			Expect(bootLoaderSection.Key("cmdline_cpu_part").String()).To(Equal(cmdlineCPUsPartitioning))
+			Expect(bootLoaderSection.Key("cmdline_cpu_part_affinity").String()).To(Equal(cmdlineCPUPartAffinity))
 			Expect(bootLoaderSection.Key("cmdline_isolation").String()).To(Equal(cmdlineWithoutStaticIsolation))
 			Expect(bootLoaderSection.Key("cmdline_hugepages").String()).To(Equal(cmdlineHugepages))
 			Expect(bootLoaderSection.Key("cmdline_additionalArg").String()).To(Equal(cmdlineAdditionalArgs))
@@ -760,8 +771,100 @@ var _ = Describe("Tuned", func() {
 			cmdlineCpuPart := bootLoaderSection.Key("cmdline_cpu_part").String()
 			Expect(cmdlineCpuPart).To(ContainSubstring("rcu_nocbs=${isolated_cores}"),
 				"rcu_nocbs should reference isolated_cores which includes ovs-dpdk cpus")
-			Expect(cmdlineCpuPart).To(ContainSubstring("systemd.cpu_affinity=${not_isolated_cores_expanded}"),
+			Expect(bootLoaderSection.Key("cmdline_cpu_part_affinity").String()).To(Equal(cmdlineCPUPartAffinity),
 				"systemd.cpu_affinity should reference not_isolated_cores_expanded which excludes ovs-dpdk cpus")
+		})
+	})
+
+	Context("with cpubalance enabled", func() {
+		BeforeEach(func() {
+			profile.Annotations = map[string]string{"cpubalance": "new"}
+		})
+
+		It("should not pin anything per-thread", func() {
+			tunedData := getTunedStructuredData(profile, components.ProfileNamePerformance)
+
+			// No per-thread affinity request on the kernel command
+			// line (effective on the next reboot, when the new
+			// cmdline lands).
+			bootLoaderSection, err := tunedData.GetSection("bootloader")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(bootLoaderSection.Key("cmdline_cpu_part").String()).To(Equal(cmdlineCPUsPartitioning))
+			Expect(bootLoaderSection.HasKey("cmdline_cpu_part_affinity")).To(BeFalse(),
+				"cpubalance owns the placement; nothing may pin systemd per-thread")
+
+			// cpu-partitioning's DefaultCPUAffinity would cap every
+			// service past any cgroup mask; the plugin is off.
+			systemd, err := tunedData.GetSection("systemd")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(systemd.Key("enabled").String()).To(Equal("false"))
+
+			// The scheduler plugin must leave the managed slices alone;
+			// it still pins the root-cgroup kernel threads, once.
+			scheduler, err := tunedData.GetSection("scheduler")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(scheduler.Key("runtime").String()).To(Equal("0"),
+				"the kernel-thread pinning stays one-shot")
+			Expect(scheduler.Key("group.ksoftirqd").String()).NotTo(BeEmpty(),
+				"the root-cgroup kernel threads keep their groups")
+		})
+
+		It("restricts the scheduler plugin to root-cgroup kernel threads", func() {
+			tuned, err := NewNodePerformance(profile)
+			Expect(err).ToNot(HaveOccurred())
+			data := *tuned.Spec.Profile[0].Data
+
+			// Task selection against actual cgroup paths. TuneD splits
+			// the blacklist on unescaped ';', wraps each pattern in (),
+			// joins with | and searches the whole /proc/PID/cgroups
+			// line; the raw profile is the source because the ini
+			// parser truncates at the inline ';'.
+			blacklist := regexp.MustCompile(`(?m)^cgroup_ps_blacklist=(.*)$`).FindStringSubmatch(data)
+			Expect(blacklist).ToNot(BeNil(), "cgroup_ps_blacklist not found in the rendered profile")
+			excluded := regexp.MustCompile("(" + strings.Join(strings.Split(blacklist[1], ";"), ")|(") + ")")
+			// The root cgroup hosts the kernel threads: it stays
+			// eligible, as does user.slice - cpubalance does not
+			// manage it and nothing runs there. Everything cpubalance
+			// manages, and kubepods, is excluded, each slice anchored
+			// to itself and its children.
+			for _, cgroup := range []string{
+				"0::/",
+				"0::/user.slice", "0::/user.slice/user-1000.slice/session-1.scope",
+			} {
+				Expect(excluded.MatchString(cgroup)).To(BeFalse(),
+					"%s must stay eligible for the scheduler plugin", cgroup)
+			}
+			for _, cgroup := range []string{
+				"0::/init.scope",
+				"0::/system.slice", "0::/system.slice/crond.service",
+				"0::/machine.slice", "0::/machine.slice/machine-abc.scope",
+				"0::/ovs.slice", "0::/ovs.slice/ovs-vswitchd.service/ovsdpdk.slice",
+				"0::/kubepods.slice", "0::/kubepods.slice/kubepods-pod123.slice",
+			} {
+				Expect(excluded.MatchString(cgroup)).To(BeTrue(),
+					"the scheduler plugin must skip %s", cgroup)
+			}
+
+			// The named groups match kernel threads only: TuneD
+			// bracket-marks their cmdlines ("[ksoftirqd/0]"), and each
+			// group regex requires the bracket, so userland lookalikes
+			// cannot match.
+			for _, group := range []struct{ option, kthread, lookalike string }{
+				{"group.ksoftirqd", "[ksoftirqd/0]", "/usr/bin/ksoftirqd-helper --serve"},
+				{"group.rcuc", "[rcuc/4]", "rcuc-worker"},
+				{"group.ktimers", "[ktimersoftd/0]", "ktimers"},
+			} {
+				line := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(group.option) + `=(.*)$`).FindStringSubmatch(data)
+				Expect(line).ToNot(BeNil(), "%s not found in the rendered profile", group.option)
+				// The 5th ':'-separated field is the process regex.
+				fields := strings.SplitN(line[1], ":", 5)
+				Expect(fields).To(HaveLen(5))
+				rule := regexp.MustCompile(fields[4])
+				Expect(rule.MatchString(group.kthread)).To(BeTrue(),
+					"%s must match the kernel thread it pins", group.option)
+				Expect(rule.MatchString(group.lookalike)).To(BeFalse(),
+					"%s must not match userland lookalikes", group.option)
+			}
 		})
 	})
 })

@@ -55,6 +55,15 @@ const PerformanceProfileDRAResourceManagementAnnotation = "performance.openshift
 // kernel's scheduler load balancing pool; absent or "enable" keeps them in the pool (default).
 const PerformanceProfileCPULoadBalancingOvsDpdkAnnotation = "performance.openshift.io/cpu-load-balancing-ovs-dpdk"
 
+const (
+	// PerformanceProfileCPUBalanceAnnotation selects cpubalance instead of OVN-K's
+	// dynamic OVS pinning when set to "new". It requires cgroup v2 and the
+	// cpubalance RPM that provides cpubalance-first.service on the node.
+	// Other values leave the default behavior unchanged.
+	PerformanceProfileCPUBalanceAnnotation = "cpubalance"
+	PerformanceProfileCPUBalanceNew        = "new"
+)
+
 // PerformanceProfileSpec defines the desired state of PerformanceProfile.
 type PerformanceProfileSpec struct {
 	// CPU defines a set of CPU related parameters.
