@@ -20,13 +20,14 @@ const (
 	cpuFrequencyExpectedDir = defaultExpectedDir + "/" + "cpuFrequency"
 	armExpectedDir          = defaultExpectedDir + "/" + "arm"
 	ppNoRPSExpectedDir      = defaultExpectedDir + "/" + "pp-norps"
+	cpuBalanceExpectedDir   = defaultExpectedDir + "/" + "cpubalance"
 )
 
 var (
 	assetsOutDir                                            string
 	assetsInDir                                             string
 	assetsInDirs, assetsCpuFrequencyInDirs, assetsARMInDirs []string
-	ppDir, ppDirNoRPS                                       string
+	ppDir, ppDirNoRPS, ppDirCpuBalance                      string
 	ppCpuFrequencyDir                                       string
 	armDir                                                  string
 	testDataPath                                            string
@@ -45,6 +46,7 @@ var _ = Describe("render command e2e test", func() {
 		extraMCPDir = filepath.Join(workspaceDir, "test", "e2e", "performanceprofile", "cluster-setup", "bootstrap-cluster", "extra-mcp")
 		ppDir = filepath.Join(workspaceDir, "test", "e2e", "performanceprofile", "cluster-setup", "manual-cluster", "performance")
 		ppDirNoRPS = filepath.Join(workspaceDir, "test", "e2e", "performanceprofile", "cluster-setup", "manual-cluster", "performance-norps")
+		ppDirCpuBalance = filepath.Join(workspaceDir, "test", "e2e", "performanceprofile", "cluster-setup", "manual-cluster", "performance-cpubalance")
 		ppCpuFrequencyDir = filepath.Join(workspaceDir, "test", "e2e", "performanceprofile", "cluster-setup", "manual-cluster", "cpuFrequency")
 		armDir = filepath.Join(workspaceDir, "test", "e2e", "performanceprofile", "cluster-setup", "manual-cluster", "arm")
 		defaultPinnedDir = filepath.Join(workspaceDir, "test", "e2e", "performanceprofile", "cluster-setup", "pinned-cluster", "default")
@@ -158,6 +160,19 @@ var _ = Describe("render command e2e test", func() {
 
 			cmd := exec.Command(cmdline[0], cmdline[1:]...)
 			runAndCompare(cmd, ppNoRPSExpectedDir)
+		})
+
+		It("should render cpubalance configuration and enable the service when the cpubalance annotation is set", func() {
+			cmdline := []string{
+				filepath.Join(binPath, "cluster-node-tuning-operator"),
+				"render",
+				"--asset-input-dir", assetsInDir + "," + ppDirCpuBalance,
+				"--asset-output-dir", assetsOutDir,
+			}
+			fmt.Fprintf(GinkgoWriter, "running: %v\n", cmdline)
+
+			cmd := exec.Command(cmdline[0], cmdline[1:]...)
+			runAndCompare(cmd, cpuBalanceExpectedDir)
 		})
 	})
 

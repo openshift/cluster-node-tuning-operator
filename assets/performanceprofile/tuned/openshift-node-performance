@@ -68,13 +68,38 @@ enabled=false
 
 [scheduler]
 runtime=0
-group.ksoftirqd=0:f:11:*:ksoftirqd.*
-group.rcuc=0:f:11:*:rcuc.*
-group.ktimers=0:f:11:*:ktimers.*
+# TuneD bracket-marks kernel-thread cmdlines ("[ksoftirqd/0]"); the
+# leading \[ in each group keeps userland lookalikes from matching.
+group.ksoftirqd=0:f:11:*:\[ksoftirqd.*
+group.rcuc=0:f:11:*:\[rcuc.*
+group.ktimers=0:f:11:*:\[ktimers.*
+{{- if .CPUBalance}}
+# cpubalance owns the CPU placement of the slices it manages: the
+# blacklist names kubepods, those slices and init.scope, each anchored
+# with ($|/) to the slice itself and all of its children. Besides the
+# root cgroup's kernel threads, only user.slice stays eligible - it is
+# unmanaged by cpubalance and holds nothing anyway.
+cgroup_ps_blacklist=/kubepods\.slice($|/);/system\.slice($|/);/machine\.slice($|/);/ovs\.slice($|/);/init\.scope($|/)
+{{- else}}
+# Never tune anything in or below kubepods.slice: containers set
+# their own CPU placement.
+cgroup_ps_blacklist=/kubepods\.slice($|/)
+{{- end}}
 {{if not .GloballyDisableIrqLoadBalancing}}
 default_irq_smp_affinity = ignore
 irq_process=false
 {{end}}
+{{- if .CPUBalance}}
+
+[systemd]
+#> cpu-partitioning
+# Disable the plugin entirely: its only setting in the chain is
+# cpu-partitioning's cpu_affinity, the per-thread DefaultCPUAffinity
+# that no cgroup mask can ever widen past on kernels that do not
+# restore the user-requested mask. cpubalance manages the placement
+# through the slices' cpuset instead.
+enabled=false
+{{- end}}
 
 [sysctl]
 {{if .RealTimeHint}}
@@ -162,7 +187,15 @@ initrd_dst_img=
 initrd_add_dir=
 
 # overrides cpu-partitioning cmdline
-cmdline_cpu_part=+nohz=on rcu_nocbs=${isolated_cores} tuned.non_isolcpus=${not_isolated_cpumask} systemd.cpu_affinity=${not_isolated_cores_expanded}
+{{- if .CPUBalance}}
+# cpubalance owns the CPU placement of housekeeping: nothing pins
+# systemd per-thread, so every task follows its cgroup's cpuset.
+# The change takes effect on the next reboot, when this cmdline lands.
+{{- end}}
+cmdline_cpu_part=+nohz=on rcu_nocbs=${isolated_cores} tuned.non_isolcpus=${not_isolated_cpumask}
+{{- if not .CPUBalance}}
+cmdline_cpu_part_affinity=+systemd.cpu_affinity=${not_isolated_cores_expanded}
+{{- end}}
 cmdline_cpu_part_nohzfull=+nohz_full=${isolated_cores}
 cmdline_cpu_tuning=+skew_tick=1
 

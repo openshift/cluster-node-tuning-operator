@@ -148,6 +148,21 @@ var _ = Describe("PerformanceProfile", func() {
 			})
 		})
 	})
+
+	DescribeTable("enables cpubalance only with the exact opt-in", func(annotations map[string]string, want bool) {
+		profile.Annotations = annotations
+		Expect(IsCPUBalanceEnabled(profile)).To(Equal(want))
+	},
+		Entry("nil annotations", nil, false),
+		Entry("missing annotation", map[string]string{}, false),
+		Entry("enabled", map[string]string{"cpubalance": "new"}, true),
+		Entry("unknown value", map[string]string{"cpubalance": "old"}, false),
+		Entry("case-sensitive", map[string]string{"cpubalance": "NEW"}, false),
+	)
+
+	It("does not enable cpubalance for a nil profile", func() {
+		Expect(IsCPUBalanceEnabled(nil)).To(BeFalse())
+	})
 })
 
 func setValidNodeSelector(profile *performancev2.PerformanceProfile) {
