@@ -5,7 +5,6 @@ package analysis
 
 import (
 	"encoding/json"
-	"log"
 
 	"github.com/go-openapi/spec"
 	"github.com/go-openapi/swag/loading"
@@ -30,7 +29,7 @@ type FlattenOpts struct {
 	Expand          bool              // When true, skip flattening the spec and expand it instead (if Minimal is false)
 	Minimal         bool              // When true, do not decompose complex structures such as allOf
 	Verbose         bool              // enable some reporting on possible name conflicts detected
-	RemoveUnused    bool              // When true, remove unused parameters, responses and definitions after expansion/flattening
+	RemoveUnused    bool              // When true, remove the parameters, responses and definitions that no operation uses. See [Flatten] about subtypes
 	ContinueOnError bool              // Continue when spec expansion issues are found
 	KeepNames       bool              // Do not attempt to jsonify names from references when flattening
 	ManglerOpts     []mangling.Option `json:"-"` // Options for the name mangler used to jsonify names
@@ -44,6 +43,11 @@ type FlattenOpts struct {
 	// loading.WithHTTPClient (to restrict remote fetches), or a restricted loader from
 	// go-openapi/loads. Left nil, the spec package default (unsandboxed) loader is used.
 	PathLoaderWithOptions func(string, ...loading.Option) (json.RawMessage, error) `json:"-"`
+
+	// OnDiagnostic, when set, receives the diagnostics about the flattened spec: see [Diagnostic] and the CodeFlatten codes.
+	//
+	// [Flatten] calls it when done, in a stable order, and only when it succeeds. Verbose is not required, and no longer logs.
+	OnDiagnostic func(Diagnostic) `json:"-"`
 
 	/* Extra keys */
 	_ struct{} // require keys
@@ -62,36 +66,4 @@ func (f *FlattenOpts) ExpandOpts(skipSchemas bool) *spec.ExpandOptions {
 // Swagger gets the swagger specification for this flatten operation.
 func (f *FlattenOpts) Swagger() *spec.Swagger {
 	return f.Spec.spec
-}
-
-// croak logs notifications and warnings about valid, but possibly unwanted constructs resulting
-// from flattening a spec.
-func (f *FlattenOpts) croak() {
-	if !f.Verbose {
-		return
-	}
-
-	reported := make(map[string]bool, len(f.flattenContext.newRefs))
-	for _, v := range f.Spec.references.allRefs {
-		// warns about duplicate handling
-		for _, r := range f.flattenContext.newRefs {
-			if r.isOAIGen && r.path == v.String() {
-				reported[r.newName] = true
-			}
-		}
-	}
-
-	for k := range reported {
-		log.Printf("warning: duplicate flattened definition name resolved as %s", k)
-	}
-
-	// warns about possible type mismatches
-	uniqueMsg := make(map[string]bool)
-	for _, msg := range f.flattenContext.warnings {
-		if _, ok := uniqueMsg[msg]; ok {
-			continue
-		}
-		log.Printf("warning: %s", msg)
-		uniqueMsg[msg] = true
-	}
 }
